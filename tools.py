@@ -26,6 +26,7 @@ PAPER = {"A4": (595.28, 841.89), "Letter": (612, 792), "Legal": (612, 1008), "A3
 class Pdf:
     data: bytes
     note: str = ""
+    new_name: str = None  # set: open as a new file instead of replacing the open one
 
 
 @dataclass
@@ -498,26 +499,6 @@ def t_greyscale(doc, p, files, ctx):
     return Pdf(save(doc), f"{len(sel)} page(s) in greyscale. Text stays selectable.")
 
 
-def t_redact_text(doc, p, files, ctx):
-    terms = [t.strip() for t in re.split(r"[\n,]+", p.get("terms") or "") if t.strip()]
-    if not terms:
-        raise ToolError("Type the words to black out, separated by commas.")
-    rgb = color(p.get("color"), (0, 0, 0))
-    found = 0
-    for page in doc:
-        hits = []
-        for t in terms:
-            hits += page.search_for(t)  # search_for ignores case
-        for r in hits:
-            page.add_redact_annot(r, fill=rgb)
-        if hits:
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
-            found += len(hits)
-    if not found:
-        return Info("Redact text", [["Result"], ["None of those words were found (scanned text can't be searched)."]])
-    return Pdf(save(doc), f"Permanently removed {found} match(es).")
-
-
 def t_place(doc, p, files, ctx):
     """Internal: drop a signature/stamp image, or a redaction box, on a page."""
     page = doc[int(p["page"])]
@@ -823,6 +804,650 @@ def t_compare(doc, p, files, ctx):
     return Download(f"compare-{stem(ctx.get('name'))}.pdf", save(out), "application/pdf",
                     " · ".join(s.split(";")[0] for s in summary[:6]))
 
+
+# ================================================================ finding text (redaction)
+# Matches are found in the text layer character by character, and in text read by
+# OCR (scans), so a pattern like an email address can be removed from a scan too.
+
+PATTERNS = {
+    "emails": (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.I),
+    "phones": (r"(?<![\w/.-])\+?\(?\d[\d ().-]{7,}\d(?![\w/-])", 0),
+    "cards": (r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)", 0),
+    "ibans": (r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b", 0),
+    "ssn": (r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)", 0),
+    "dates": (r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}\b"
+              r"|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+\d{2,4}\b"
+              r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b", re.I),
+}
+PATTERN_LABEL = {"emails": "email", "phones": "phone", "cards": "card number", "ibans": "IBAN",
+                 "ssn": "ID number", "dates": "date", "terms": "word", "custom": "pattern"}
+
+
+def _luhn(digits):
+    total, alt = 0, False
+    for d in reversed(digits):
+        d = int(d) * (2 if alt else 1)
+        total += d - 9 if d > 9 else d
+        alt = not alt
+    return total % 10 == 0
+
+
+def _keep(kind, text):
+    digits = re.sub(r"\D", "", text)
+    if kind == "cards":
+        return 13 <= len(digits) <= 19 and _luhn(digits)
+    if kind == "phones":
+        return 9 <= len(digits) <= 15 and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text.strip())
+    return True
+
+
+def search_rules(p):
+    rules = []
+    terms = [t.strip() for t in re.split(r"[\n,]+", p.get("terms") or "") if t.strip()]
+    for t in terms:
+        rules.append(("terms", re.compile(re.escape(t), re.I)))
+    for k, (rx, fl) in PATTERNS.items():
+        if p.get(k):
+            rules.append((k, re.compile(rx, fl)))
+    if (p.get("custom") or "").strip():
+        try:
+            rules.append(("custom", re.compile(p["custom"].strip())))
+        except re.error as ex:
+            raise ToolError(f"The custom pattern isn't valid: {ex}")
+    if not rules:
+        raise ToolError("Type words to find, or tick at least one kind of information.")
+    return rules
+
+
+def find_matches(doc, rules, ctx, pages=None):
+    """[(page, rect, text, kind)] for every rule, in the text layer and in OCR text."""
+    out = []
+    for page in doc:
+        if pages is not None and page.number not in pages:
+            continue
+        for b in page.get_text("rawdict")["blocks"]:
+            for line in b.get("lines", []):
+                chars = [c for s in line["spans"] for c in s["chars"]]
+                text = "".join(c["c"] for c in chars)
+                for kind, rx in rules:
+                    for m in rx.finditer(text):
+                        if m.end() <= m.start() or not _keep(kind, m.group()):
+                            continue
+                        r = fitz.Rect()
+                        for c in chars[m.start():m.end()]:
+                            r |= fitz.Rect(c["bbox"])
+                        if not r.is_empty:
+                            out.append((page.number, r, m.group(), kind))
+    for sp in ctx.get("ocr_spans") or []:
+        if pages is not None and sp["page"] not in pages:
+            continue
+        text = sp["text"]
+        x0, y0, x1, y1 = sp["bbox"]
+        for kind, rx in rules:
+            for m in rx.finditer(text):
+                if m.end() <= m.start() or not _keep(kind, m.group()):
+                    continue
+                w = (x1 - x0) / max(1, len(text))
+                out.append((sp["page"], fitz.Rect(x0 + w * m.start() - 1, y0, x0 + w * m.end() + 1, y1), m.group(), kind))
+    # One stretch of text is one match: an IBAN's digits are not also a phone number.
+    kept = []
+    for hit in sorted(out, key=lambda h: -len(h[2])):
+        if not any(k[0] == hit[0] and (k[1] & hit[1]).get_area() > 0.5 * hit[1].get_area() for k in kept):
+            kept.append(hit)
+    return sorted(kept, key=lambda h: (h[0], h[1].y0, h[1].x0))
+
+
+def t_redact_text(doc, p, files, ctx):
+    rules = search_rules(p)
+    hits = find_matches(doc, rules, ctx)
+    if not hits:
+        return Info("Redact", [["Result"], ["Nothing matched. Text in scans is searched too, as read by OCR."]])
+    if p.get("action", "preview") == "preview":
+        rows = [["Page", "Kind", "Found"]] + [[str(pno + 1), PATTERN_LABEL.get(k, k), t] for pno, _, t, k in hits[:300]]
+        return Info("Will be removed", rows, f"{len(hits)} match(es). Check them, then choose "
+                                             "'Remove them for good' and run again.")
+    rgb = color(p.get("color"), (0, 0, 0))
+    by_page = {}
+    for pno, r, _, _ in hits:
+        by_page.setdefault(pno, []).append(r)
+    for pno, rects in by_page.items():
+        page = doc[pno]
+        for r in rects:
+            page.add_redact_annot(r, fill=rgb)
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+    return Pdf(save(doc), f"Permanently removed {len(hits)} match(es) on {len(by_page)} page(s).")
+
+# ================================================================ Bates numbering
+
+
+def t_bates(doc, p, files, ctx):
+    start = int(num(p, "start", 1, 0))
+    digits = int(num(p, "digits", 6, 1, 12))
+    prefix, suffix = p.get("prefix") or "", p.get("suffix") or ""
+    size = num(p, "size", 9, 4, 48)
+    rgb = color(p.get("color"), (0, 0, 0))
+    where = p.get("position", "bottom-right")
+    sel = pages_from(p.get("pages"), doc.page_count)
+    n = start
+    for i in sel:
+        text_at(doc[i], f"{prefix}{n:0{digits}d}{suffix}", where, size, rgb, num(p, "margin", 20, 0, 200))
+        n += 1
+    first, last = f"{prefix}{start:0{digits}d}{suffix}", f"{prefix}{n - 1:0{digits}d}{suffix}"
+    return Pdf(save(doc), f"Bates numbered {first} to {last}. The next file starts at {n}.")
+
+# ================================================================ bookmarks
+
+
+def toc_text(doc):
+    """The outline as editable text: two spaces per level, then 'Title | page'."""
+    return "\n".join("  " * (lvl - 1) + f"{title} | {page}" for lvl, title, page, *_ in doc.get_toc(simple=True))
+
+
+def _headings(doc):
+    sizes, spans = {}, []
+    for page in doc:
+        for b in page.get_text("dict")["blocks"]:
+            for line in b.get("lines", []):
+                text = "".join(s["text"] for s in line["spans"]).strip()
+                if not text:
+                    continue
+                size = round(max(s["size"] for s in line["spans"]), 1)
+                sizes[size] = sizes.get(size, 0) + len(text)
+                bold = any(s["flags"] & 16 or "bold" in s["font"].lower() for s in line["spans"])
+                spans.append((page.number, size, bold, text, line["bbox"][1]))
+    if not sizes:
+        return []
+    body = max(sizes, key=sizes.get)
+    big = sorted({s for s in sizes if s >= body * 1.15}, reverse=True)[:3]
+    # Text repeated on most pages is a running header or letterhead, not a heading.
+    pages_of = {}
+    for pno, _, _, text, _ in spans:
+        pages_of.setdefault(text, set()).add(pno)
+    running = {t for t, ps in pages_of.items() if len(ps) >= 2 and len(ps) > doc.page_count / 2}
+    toc, last = [], None
+    for pno, size, bold, text, y in spans:
+        if text in running:
+            last = None
+            continue
+        if size in big and (bold or size >= body * 1.3) and 2 <= len(text) <= 120 and not re.fullmatch(r"[\d\W]+", text):
+            lvl = big.index(size) + 1
+            if (toc and last and last[0] == pno and toc[-1][0] == lvl and 0 < y - last[1] < size * 1.6
+                    and len(toc[-1][1]) + len(text) < 120):
+                toc[-1][1] += " " + text  # a heading wrapped over two lines
+                last = (pno, y)
+                continue
+            toc.append([lvl, text, pno + 1])
+            last = (pno, y)
+        else:
+            last = None
+    # levels must start at 1 and never jump down by more than one
+    out, prev = [], 0
+    for lvl, text, page in toc:
+        lvl = min(lvl, prev + 1)
+        out.append([lvl, text, page])
+        prev = lvl
+    return out
+
+
+def t_bookmarks(doc, p, files, ctx):
+    mode = p.get("mode", "list")
+    if mode == "clear":
+        doc.set_toc([])
+        return Pdf(save(doc), "Bookmarks removed.")
+    if mode == "headings":
+        toc = _headings(doc)
+        if not toc:
+            raise ToolError("No headings stood out (text larger than the body text).")
+        doc.set_toc(toc)
+        return Pdf(save(doc), f"Made {len(toc)} bookmark(s) from the headings. Edit them here any time.")
+    toc, prev = [], 0
+    for raw in (p.get("toc") or "").splitlines():
+        if not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        lvl = min(prev + 1, indent // 2 + 1)
+        m = re.fullmatch(r"\s*(.+?)\s*(?:\|\s*|\.{2,}\s*|\s)(\d+)\s*", raw)
+        if not m:
+            raise ToolError(f"Give each line a page number, like 'Introduction | 3' (line: {raw.strip()[:40]}).")
+        page = int(m.group(2))
+        if not 1 <= page <= doc.page_count:
+            raise ToolError(f"Page {page} doesn't exist (line: {m.group(1)[:40]}).")
+        toc.append([lvl, m.group(1), page])
+        prev = lvl
+    doc.set_toc(toc)
+    return Pdf(save(doc), f"Saved {len(toc)} bookmark(s)." if toc else "Bookmarks removed.")
+
+# ================================================================ web page / HTML to PDF
+
+
+def _browser():
+    import os
+    import shutil
+    for path in [os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+                 os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+                 os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+                 os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")]:
+        if os.path.isfile(path):
+            return path
+    return shutil.which("msedge") or shutil.which("chrome") or shutil.which("chromium")
+
+
+def t_html_to_pdf(doc, p, files, ctx):
+    """Print a web page or an HTML file to PDF with the browser already on this PC."""
+    import os
+    import subprocess
+    import tempfile
+    from urllib.parse import urlparse
+    exe = _browser()
+    if not exe:
+        raise ToolError("This needs Microsoft Edge or Google Chrome installed.")
+    url = (p.get("url") or "").strip()
+    pages = [f for f in files if re.search(r"\.(html?|mhtml|svg|txt)$", f[0], re.I)]
+    tmp = tempfile.mkdtemp(prefix="pica-html-")
+    if pages:
+        name, data = pages[0]
+        src = os.path.join(tmp, re.sub(r"[^\w.-]", "_", name))
+        with open(src, "wb") as f:
+            f.write(data)
+        url, title = "file:///" + src.replace("\\", "/"), stem(re.sub(r"\.\w+$", "", name))
+    elif url:
+        if not re.match(r"^[a-z]+://", url, re.I):
+            url = "https://" + url
+        if urlparse(url).scheme not in ("http", "https"):
+            raise ToolError("Give a web address starting with http:// or https://")
+        title = re.sub(r"[^\w.-]+", "-", urlparse(url).netloc + urlparse(url).path).strip("-") or "web-page"
+    else:
+        raise ToolError("Type a web address or add an HTML file.")
+    out = os.path.join(tmp, "page.pdf")
+    args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions",
+            f"--user-data-dir={os.path.join(tmp, 'profile')}", f"--print-to-pdf={out}"]
+    if not p.get("header"):
+        args.append("--no-pdf-header-footer")
+    args.append(url)
+    try:
+        subprocess.run(args, timeout=90, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise ToolError("The page took too long to load.")
+    if not os.path.isfile(out) or os.path.getsize(out) < 200:
+        raise ToolError("The browser could not print that page. Check the address and try again.")
+    with open(out, "rb") as f:
+        data = f.read()
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
+    n = fitz.open("pdf", data).page_count
+    return Pdf(data, f"Saved the page as a {n}-page PDF.", new_name=title[:80] + ".pdf")
+
+# ================================================================ markup (annotations)
+
+
+def _text_rects(page, rect, ctx):
+    """Line rectangles of the words inside rect (text layer, else OCR text, else rect)."""
+    lines = {}
+    for x0, y0, x1, y1, w, b, l, _ in page.get_text("words"):
+        r = fitz.Rect(x0, y0, x1, y1)
+        c = fitz.Point((x0 + x1) / 2, (y0 + y1) / 2)
+        if c in rect:
+            lines.setdefault((b, l), fitz.Rect())
+            lines[(b, l)] |= r
+    if lines:
+        return sorted(lines.values(), key=lambda r: (r.y0, r.x0))
+    out = []
+    for sp in ctx.get("ocr_spans") or []:
+        r = fitz.Rect(sp["bbox"])
+        if sp["page"] == page.number and r.intersects(rect):
+            out.append(r & rect if (r & rect).width > 4 else r)
+    return out or [rect]
+
+
+def t_annotate(doc, p, files, ctx):
+    """Internal: one piece of markup from the Markup toolbar."""
+    page = doc[int(p["page"])]
+    kind = p.get("kind")
+    rgb = color(p.get("color"), (1, 0.85, 0))
+    width = num(p, "width", 2, 0.5, 20)
+    opacity = num(p, "opacity", 100, 5, 100) / 100
+    if kind in ("highlight", "underline", "strike", "squiggly"):
+        rects = _text_rects(page, fitz.Rect(*p["rect"]), ctx)
+        add = {"highlight": page.add_highlight_annot, "underline": page.add_underline_annot,
+               "strike": page.add_strikeout_annot, "squiggly": page.add_squiggly_annot}[kind]
+        a = add(quads=[r.quad for r in rects])
+        note = f"{kind.capitalize()} added to {len(rects)} line(s)."
+    elif kind == "note":
+        x, y = p["point"]
+        a = page.add_text_annot(fitz.Point(x, y), p.get("text") or "", icon="Comment")
+        a.set_info(title=p.get("author") or "Pica")
+        note = "Note added."
+    elif kind == "ink":
+        strokes = [[(float(x), float(y)) for x, y in s] for s in p.get("strokes") or [] if len(s) > 1]
+        if not strokes:
+            raise ToolError("Draw on the page first.")
+        a = page.add_ink_annot(strokes)
+        a.set_border(width=width)
+        note = "Drawing added."
+    elif kind in ("rect", "ellipse"):
+        r = fitz.Rect(*p["rect"])
+        a = page.add_rect_annot(r) if kind == "rect" else page.add_circle_annot(r)
+        a.set_border(width=width)
+        note = "Shape added."
+    elif kind in ("line", "arrow"):
+        x0, y0, x1, y1 = p["rect"]
+        a = page.add_line_annot(fitz.Point(x0, y0), fitz.Point(x1, y1))
+        a.set_border(width=width)
+        if kind == "arrow":
+            a.set_line_ends(fitz.PDF_ANNOT_LE_NONE, fitz.PDF_ANNOT_LE_OPEN_ARROW)
+        note = "Arrow added." if kind == "arrow" else "Line added."
+    else:
+        raise ToolError("Unknown markup.")
+    a.set_colors(stroke=rgb)
+    a.set_opacity(opacity)
+    a.update()
+    return Pdf(save(doc), note)
+
+
+def annot_list(doc):
+    """Markup on the pages, so the UI can offer to remove it."""
+    out = []
+    for page in doc:
+        for a in page.annots() or []:
+            if a.type[0] in (fitz.PDF_ANNOT_LINK, fitz.PDF_ANNOT_WIDGET, fitz.PDF_ANNOT_POPUP):
+                continue
+            r = a.rect
+            out.append({"page": page.number, "xref": a.xref, "type": a.type[1], "rect": [r.x0, r.y0, r.x1, r.y1],
+                        "text": (a.info or {}).get("content", "")[:200]})
+    return out
+
+
+def t_annot_delete(doc, p, files, ctx):
+    page = doc[int(p["page"])]
+    for a in page.annots() or []:
+        if a.xref == int(p["xref"]):
+            page.delete_annot(a)
+            return Pdf(save(doc), "Markup removed.")
+    raise ToolError("That markup is already gone.")
+
+# ================================================================ forms
+
+WTYPES = {fitz.PDF_WIDGET_TYPE_TEXT: "text", fitz.PDF_WIDGET_TYPE_CHECKBOX: "checkbox",
+          fitz.PDF_WIDGET_TYPE_RADIOBUTTON: "radio", fitz.PDF_WIDGET_TYPE_COMBOBOX: "combo",
+          fitz.PDF_WIDGET_TYPE_LISTBOX: "list", fitz.PDF_WIDGET_TYPE_SIGNATURE: "signature",
+          fitz.PDF_WIDGET_TYPE_BUTTON: "button"}
+
+
+def field_list(doc):
+    out = []
+    for page in doc:
+        for w in page.widgets() or []:
+            r = w.rect
+            kind = WTYPES.get(w.field_type, "other")
+            on = None
+            if kind in ("checkbox", "radio"):
+                try:
+                    on = w.on_state()
+                except Exception:
+                    on = "Yes"
+            out.append({"page": page.number, "xref": w.xref, "name": w.field_name or "", "type": kind,
+                        "label": w.field_label or "", "value": w.field_value if w.field_value is not None else "",
+                        "on": on if on not in (None, False, True) else ("Yes" if on else None),
+                        "options": list(w.choice_values or []), "rect": [r.x0, r.y0, r.x1, r.y1],
+                        "readonly": bool(w.field_flags & 1),
+                        "multiline": bool(kind == "text" and w.field_flags & fitz.PDF_TX_FIELD_IS_MULTILINE)})
+    return out
+
+
+def t_fill(doc, p, files, ctx):
+    """Internal: set form field values [{page, xref, value}]."""
+    n = 0
+    for item in p.get("values") or []:
+        page = doc[int(item["page"])]
+        for w in page.widgets() or []:
+            if w.xref != int(item["xref"]):
+                continue
+            v = item.get("value")
+            if w.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX:
+                w.field_value = w.on_state() if v else "Off"
+            elif w.field_type == fitz.PDF_WIDGET_TYPE_RADIOBUTTON:
+                w.field_value = True if v else False
+            else:
+                w.field_value = "" if v is None else str(v)
+            w.update()
+            n += 1
+    if not n:
+        raise ToolError("That form field is no longer there.")
+    return Pdf(save(doc), "Form updated.")
+
+
+def _unique_name(doc, base):
+    taken = {w.field_name for page in doc for w in page.widgets() or []}
+    base = re.sub(r"[^\w .-]", "", base).strip()[:40] or "Field"
+    name, n = base, 2
+    while name in taken:
+        name, n = f"{base} {n}", n + 1
+    return name
+
+
+def _new_widget(page, kind, rect, name, options=None, group=None):
+    w = fitz.Widget()
+    w.field_type = {"text": fitz.PDF_WIDGET_TYPE_TEXT, "multiline": fitz.PDF_WIDGET_TYPE_TEXT,
+                    "checkbox": fitz.PDF_WIDGET_TYPE_CHECKBOX, "radio": fitz.PDF_WIDGET_TYPE_RADIOBUTTON,
+                    "combo": fitz.PDF_WIDGET_TYPE_COMBOBOX, "list": fitz.PDF_WIDGET_TYPE_LISTBOX}[kind]
+    w.rect = rect
+    w.field_name = group if kind == "radio" and group else name
+    w.border_color = (0.55, 0.55, 0.55)
+    w.border_width = 0.6
+    w.fill_color = None
+    w.text_font = "Helv"
+    w.text_fontsize = 0 if kind in ("text", "multiline") else 10
+    if kind == "multiline":
+        w.field_flags |= fitz.PDF_TX_FIELD_IS_MULTILINE
+        w.text_fontsize = 10
+    if kind in ("combo", "list"):
+        w.choice_values = options or ["Option 1", "Option 2"]
+        w.field_value = w.choice_values[0]
+    if kind == "radio":
+        w.button_caption = name
+    page.add_widget(w)
+    return w
+
+
+def t_add_field(doc, p, files, ctx):
+    """Internal: a form field drawn on the page."""
+    page = doc[int(p["page"])]
+    kind = p.get("kind", "text")
+    rect = fitz.Rect(*p["rect"])
+    if kind == "radio":
+        raise ToolError("Make choices with tick boxes or a dropdown; new radio buttons aren't supported.")
+    if kind == "checkbox":
+        s = max(9, min(rect.width, rect.height, 18))
+        rect = fitz.Rect(rect.x0, rect.y0, rect.x0 + s, rect.y0 + s)
+    opts = [o.strip() for o in re.split(r"[\n,]+", p.get("options") or "") if o.strip()]
+    name = _unique_name(doc, p.get("name") or {"text": "Text", "multiline": "Text", "checkbox": "Check",
+                                                "radio": "Choice", "combo": "Dropdown", "list": "List"}.get(kind, "Field"))
+    _new_widget(page, kind, rect, name, opts, group=(p.get("group") or "").strip() or None)
+    return Pdf(save(doc), f"Added the field '{name}'.")
+
+
+def t_field_delete(doc, p, files, ctx):
+    page = doc[int(p["page"])]
+    for w in page.widgets() or []:
+        if w.xref == int(p["xref"]):
+            page.delete_widget(w)
+            return Pdf(save(doc), "Field removed.")
+    raise ToolError("That field is already gone.")
+
+
+def t_field_edit(doc, p, files, ctx):
+    """Internal: rename a field or change its choices."""
+    page = doc[int(p["page"])]
+    for w in page.widgets() or []:
+        if w.xref == int(p["xref"]):
+            if p.get("name"):
+                w.field_name = p["name"].strip()[:60]
+            if p.get("options") is not None and w.field_type in (fitz.PDF_WIDGET_TYPE_COMBOBOX, fitz.PDF_WIDGET_TYPE_LISTBOX):
+                w.choice_values = [o.strip() for o in re.split(r"[\n,]+", p["options"]) if o.strip()] or ["Option 1"]
+                if w.field_value not in w.choice_values:
+                    w.field_value = w.choice_values[0]
+            w.update()
+            return Pdf(save(doc), "Field updated.")
+    raise ToolError("That field is no longer there.")
+
+
+def _label_left(lines, rect):
+    """The text just left of (or above) a blank, used as the field's name."""
+    best, dist = None, 1e9
+    for r, text in lines:
+        same_row = abs((r.y0 + r.y1) / 2 - (rect.y0 + rect.y1) / 2) < max(6, rect.height)
+        if same_row and r.x1 <= rect.x0 + 2 and rect.x0 - r.x1 < dist and rect.x0 - r.x1 < 220:
+            best, dist = text, rect.x0 - r.x1
+    if best is None:
+        for r, text in lines:
+            if 0 <= rect.y0 - r.y1 < 16 and abs(r.x0 - rect.x0) < 40:
+                best = text
+                break
+    if best is None:
+        return None
+    best = re.split(r"_{2,}|\.{3,}", best)[-1] or best
+    return best.strip().rstrip(":").strip()[-40:] or None
+
+
+def t_detect_fields(doc, p, files, ctx):
+    """Turn blanks into fillable fields: underscores, lines to write on, and boxes to tick."""
+    sel = pages_from(p.get("pages"), doc.page_count)
+    added = {"text": 0, "checkbox": 0}
+    for i in sel:
+        page = doc[i]
+        existing = [w.rect for w in page.widgets() or []]
+        free = lambda r: not any(r.intersects(e) for e in existing)
+        lines, blanks, boxes = [], [], []
+        for b in page.get_text("rawdict")["blocks"]:
+            for line in b.get("lines", []):
+                chars = [c for s in line["spans"] for c in s["chars"]]
+                text = "".join(c["c"] for c in chars)
+                if text.strip():
+                    lines.append((fitz.Rect(line["bbox"]), text.strip()))
+                for m in re.finditer(r"_{4,}", text):
+                    r = fitz.Rect()
+                    for c in chars[m.start():m.end()]:
+                        r |= fitz.Rect(c["bbox"])
+                    label = re.split(r"_{2,}", text[:m.start()])[-1].strip().rstrip(":").strip()[-40:]
+                    blanks.append((fitz.Rect(r.x0, r.y1 - 14, r.x1, r.y1 + 1), label or None))
+                for m in re.finditer(r"[☐□▢❏]", text):
+                    boxes.append(fitz.Rect(chars[m.start()]["bbox"]))
+        hlines = []
+        for d in page.get_drawings():
+            for it in d["items"]:
+                if it[0] == "l":
+                    a, z = it[1], it[2]
+                    if abs(a.y - z.y) < 0.8 and abs(z.x - a.x) >= 60:
+                        hlines.append(fitz.Rect(min(a.x, z.x), a.y, max(a.x, z.x), a.y))
+                elif it[0] == "re":
+                    r = it[1]
+                    if 6 <= r.width <= 20 and 6 <= r.height <= 20 and abs(r.width - r.height) < 2.5:
+                        boxes.append(fitz.Rect(r))
+                    elif r.height < 1.6 and r.width >= 60:
+                        hlines.append(fitz.Rect(r.x0, r.y1, r.x1, r.y1))
+        # Ruled tables share the same left and right ends: not blanks to write on.
+        ends = {}
+        for r in hlines:
+            ends[(round(r.x0), round(r.x1))] = ends.get((round(r.x0), round(r.x1)), 0) + 1
+        for r in hlines:
+            if ends[(round(r.x0), round(r.x1))] > 5:
+                continue
+            above = fitz.Rect(r.x0, r.y0 - 14, r.x1, r.y0 + 1)
+            if any(above.intersects(t) and (t & above).height > 4 for t, _ in lines):
+                continue  # text already written on it, or it underlines text
+            blanks.append((above, None))
+        for r, label in blanks:
+            if free(r):
+                name = _unique_name(doc, label or _label_left(lines, r) or "Text")
+                _new_widget(page, "text", r, name)
+                existing.append(r)
+                added["text"] += 1
+        for r in boxes:
+            if free(r):
+                name = _unique_name(doc, _label_left([(t, s) for t, s in lines if t.x0 >= r.x1 - 1], fitz.Rect(r.x1 + 200, r.y0, r.x1 + 200, r.y1))
+                                    or "Check")
+                _new_widget(page, "checkbox", fitz.Rect(r), name)
+                existing.append(r)
+                added["checkbox"] += 1
+    total = added["text"] + added["checkbox"]
+    if not total:
+        return Info("Find form fields", [["Result"], ["No blanks found: no underscores, writing lines or tick boxes "
+                                                      "without a field. Draw fields yourself with Form fields."]])
+    return Pdf(save(doc), f"Added {added['text']} text field(s) and {added['checkbox']} tick box(es). "
+                          "Check their names with Form fields; Undo removes them all.")
+
+# ================================================================ text blocks and letterheads
+
+
+def t_place_text(doc, p, files, ctx):
+    """Internal: a saved text block (name, title, address...) placed in a box."""
+    page = doc[int(p["page"])]
+    lines = [l for l in (p.get("lines") or []) if l is not None]
+    if not any(l.strip() for l in lines):
+        raise ToolError("The text block is empty.")
+    r = fitz.Rect(*p["rect"])
+    rgb = color(p.get("color"), (0.04, 0.04, 0.04))
+    size = num(p, "size", 11, 4, 72)
+    bold_first = p.get("bold_first", True)
+    align = {"left": 0, "center": 1, "right": 2}.get(p.get("align"), 0)
+    # Fit: shrink until every line fits the box the user dragged.
+    while size > 4:
+        need_h = size * 1.25 * len(lines)
+        need_w = max(fitz.Font("hebo" if (bold_first and i == 0) else "helv").text_length(l, fontsize=size)
+                     for i, l in enumerate(lines))
+        if need_h <= r.height + 0.5 and need_w <= r.width + 0.5:
+            break
+        size -= 0.5
+    y = r.y0 + size
+    for i, line in enumerate(lines):
+        f = "hebo" if (bold_first and i == 0) else "helv"
+        w = fitz.Font(f).text_length(line, fontsize=size)
+        x = r.x0 + (0 if align == 0 else (r.width - w) / (2 if align == 1 else 1))
+        page.insert_text((x, y), line, fontname=f, fontsize=size, color=rgb, overlay=True)
+        y += size * 1.25
+    return Pdf(save(doc), "Text placed.")
+
+
+def t_letterhead(doc, p, files, ctx):
+    """Internal: a saved letterhead (logo and lines) across the top of the chosen pages."""
+    lines = [l for l in (p.get("lines") or []) if l.strip()]
+    logo = files[0][1] if files else None
+    if not lines and not logo:
+        raise ToolError("This letterhead has no logo or text.")
+    sel = [0] if p.get("pages", "first") == "first" else list(range(doc.page_count))
+    rgb = color(p.get("color"), (0.04, 0.04, 0.04))
+    size = num(p, "size", 11, 6, 36)
+    align = p.get("align", "left")
+    margin = num(p, "margin", 36, 0, 144)
+    rule = p.get("rule")
+    for i in sel:
+        page = doc[i]
+        W = page.rect.width
+        top = margin * 0.7
+        logo_h = size * 1.25 * max(2, len(lines)) if lines else size * 4
+        logo_w = 0
+        if logo:
+            from PIL import Image
+            im = Image.open(io.BytesIO(logo))
+            logo_w = logo_h * im.width / im.height
+        block_w = max([fitz.Font("hebo" if j == 0 else "helv").text_length(l, fontsize=size * (1.25 if j == 0 else 1))
+                       for j, l in enumerate(lines)] or [0])
+        total = logo_w + (12 if logo_w and lines else 0) + block_w
+        x = {"left": margin, "center": (W - total) / 2, "right": W - margin - total}.get(align, margin)
+        if logo:
+            page.insert_image(fitz.Rect(x, top, x + logo_w, top + logo_h), stream=logo, overlay=True)
+            x += logo_w + 12
+        y = top + size * 1.25
+        for j, l in enumerate(lines):
+            s = size * (1.25 if j == 0 else 1)
+            page.insert_text((x, y), l, fontname="hebo" if j == 0 else "helv", fontsize=s, color=rgb, overlay=True)
+            y += s * 1.3
+        if rule:
+            bottom = max(top + logo_h, y - size) + 6
+            page.draw_line(fitz.Point(margin, bottom), fitz.Point(W - margin, bottom), color=rgb, width=0.6, overlay=True)
+    return Pdf(save(doc), f"Letterhead added to {'the first page' if len(sel) == 1 else f'{len(sel)} pages'}.")
+
 # ==================================================================== registry
 
 
@@ -867,15 +1492,36 @@ TOOLS = [
     dict(id="remove_blank", group="Organize", title="Remove blank pages", desc="Find and drop empty pages.",
          fn=t_remove_blank, fields=[F("sensitivity", "How white a page must be (%)", "number", value=99.5)]),
     # ---- Edit
-    dict(id="sign", group="Edit", title="Sign", desc="Draw, type or upload a signature, then click where it goes.",
+    dict(id="sign", group="Edit", title="Sign & letterheads",
+         desc="Signatures, initials, text blocks and letterheads, saved on this computer for next time.",
          fn=None, special="sign", fields=[]),
     dict(id="stamp", group="Edit", title="Add image or stamp", desc="Upload an image (logo, stamp), then click where it goes.",
          fn=None, special="stamp", fields=[]),
     dict(id="redact_area", group="Edit", title="Redact an area", desc="Drag a box over anything on a page; it is removed for good.",
          fn=None, special="redact", fields=[]),
-    dict(id="redact_text", group="Edit", title="Redact words", desc="Find words everywhere and remove them for good.",
+    dict(id="redact_text", group="Edit", title="Redact words & patterns",
+         desc="Find words, emails, phone and card numbers, dates… in text and scans, then remove them for good.",
          fn=t_redact_text, fields=[F("terms", "Words or phrases", "textarea", placeholder="one per line, or comma-separated"),
-                                   F("color", "Box colour", "color", value="#000000")]),
+                                   F("emails", "Email addresses", "checkbox"), F("phones", "Phone numbers", "checkbox"),
+                                   F("cards", "Card numbers", "checkbox"), F("ibans", "Bank account numbers (IBAN)", "checkbox"),
+                                   F("ssn", "ID numbers like 123-45-6789", "checkbox"), F("dates", "Dates", "checkbox"),
+                                   F("custom", "Custom pattern (regular expression)", placeholder="e.g. INV-\\d+"),
+                                   F("action", "What to do", "select", value="preview",
+                                     options=[["preview", "Show what will be removed"], ["apply", "Remove them for good"]]),
+                                   F("color", "Box colour", "color", value="#000000")],
+         hint="Run it once to see every match, then choose Remove them for good. Text read by OCR on scans is searched too."),
+    dict(id="bates", group="Edit", title="Bates numbering", desc="Legal page stamps like ABC000123, continuing across files.",
+         fn=t_bates, fields=[F("prefix", "Prefix", placeholder="e.g. SMITH-"), F("start", "Start at", "number", value=1),
+                             F("digits", "Digits", "number", value=6), F("suffix", "Suffix"),
+                             F("position", "Position", "select", value="bottom-right", options=[[x, x.replace("-", " ")] for x in POS]),
+                             F("size", "Size", "number", value=9), PAGES, F("color", "Colour", "color", value="#000000")]),
+    dict(id="bookmarks", group="Edit", title="Bookmarks", desc="Edit the outline readers use to jump around, or build it from headings.",
+         fn=t_bookmarks, fields=[F("mode", "How", "select", value="list",
+                                   options=[["list", "Use the list below"], ["headings", "Make them from the headings"],
+                                            ["clear", "Remove all bookmarks"]]),
+                                 F("toc", "Bookmarks", "textarea", prefill="toc", show="mode=list",
+                                   placeholder="Introduction | 1\n  Background | 2\nResults | 5",
+                                   hint="One per line: title | page. Indent with two spaces to nest under the line above.")]),
     dict(id="page_numbers", group="Edit", title="Page numbers", desc="Number every page, in any format and position.",
          fn=t_page_numbers, fields=[F("position", "Position", "select", options=[[p, p.replace("-", " ")] for p in POS]),
                                     F("format", "Format", value="{n}", hint="{n} = number, {total} = page count. e.g. Page {n} of {total}"),
@@ -913,6 +1559,12 @@ TOOLS = [
                                 F("subject", "Subject", prefill="subject"), F("keywords", "Keywords", prefill="keywords"),
                                 F("creator", "Created with", prefill="creator"), F("producer", "Producer", prefill="producer")]),
     # ---- Convert
+    dict(id="html_to_pdf", group="Convert", title="Web page to PDF",
+         desc="A web address or an HTML file, printed by the browser on this PC.",
+         fn=t_html_to_pdf, needs_doc=False, fields=[F("url", "Web address", placeholder="https://example.com"),
+                                                   F("files", "…or an HTML file", "files", accept=".html,.htm,.mhtml,.svg,.txt"),
+                                                   F("header", "Print the date and address on each page", "checkbox")],
+         hint="Opens as a new file. Uses Microsoft Edge (or Chrome) in the background; nothing is uploaded."),
     dict(id="images_to_pdf", group="Convert", title="Images to PDF", desc="JPG, PNG, WebP, TIFF, BMP, GIF into one PDF.",
          fn=t_images_to_pdf, needs_doc=False,
          fields=[F("files", "Images", "files", multiple=True, **IMAGES),
@@ -927,6 +1579,9 @@ TOOLS = [
     dict(id="searchable", group="Convert", title="Make searchable (OCR)", desc="Add hidden text to scans so you can search and copy.",
          fn=t_searchable, fields=[]),
     # ---- Secure & optimize
+    dict(id="detect_fields", group="Forms", title="Find form fields",
+         desc="Turn blanks, writing lines and tick boxes into fillable fields.", fn=t_detect_fields, fields=[PAGES],
+         hint="Names come from the label beside each blank. Draw or change fields with Form fields in the Edit view."),
     dict(id="compress", group="Secure & optimize", title="Compress", desc="Make the file smaller.",
          fn=t_compress, fields=[F("level", "Strength", "select", options=[["light", "Light (best quality)"], ["medium", "Medium"], ["strong", "Strong (smallest)"]])]),
     dict(id="encrypt", group="Secure & optimize", title="Protect with password", desc="Download a password-protected copy.",
@@ -949,7 +1604,9 @@ TOOLS = [
          fn=t_compare, fields=[F("files", "PDF to compare with", "files", **PDFS)]),
 ]
 BY_ID = {t["id"]: t for t in TOOLS}
-INTERNAL = {"place": t_place}
+INTERNAL = {"place": t_place, "annotate": t_annotate, "annot_delete": t_annot_delete, "fill": t_fill,
+            "add_field": t_add_field, "field_delete": t_field_delete, "field_edit": t_field_edit,
+            "place_text": t_place_text, "letterhead": t_letterhead}
 
 
 def catalog():

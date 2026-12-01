@@ -445,7 +445,7 @@ def apply_edits(doc, page, jobs):
         font = fitz.Font(fontfile=m["path"])
         fontname = "M" + "".join(ch for ch in os.path.basename(m["path"]).split(".")[0] if ch.isalnum())[:20]
         page.insert_font(fontname=fontname, fontfile=m["path"])
-        size = m["size"]
+        size = float(e.get("size") or m["size"])
         x, y = m["origin"]
         old_w = font.text_length(sp["text"], fontsize=size)
         new_w = font.text_length(text, fontsize=size)
@@ -454,7 +454,7 @@ def apply_edits(doc, page, jobs):
             x += old_w - new_w
         elif align == "center":
             x += (old_w - new_w) / 2
-        rgb = sp["color"]
+        rgb = e["color"] if e.get("color") is not None else sp["color"]
         color = ((rgb >> 16 & 255) / 255, (rgb >> 8 & 255) / 255, (rgb & 255) / 255)
         wx = x
         for word in text.replace("\t", " ").split(" "):

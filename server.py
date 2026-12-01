@@ -616,11 +616,57 @@ def _font_resource(doc, page, font_xref):
     return name
 
 
+def edit_page(state, e):
+    """Page an edit is on: its span's page, or the page text was added to."""
+    return e["page"] if e.get("add") else state["spans"][e["span"]]["page"]
+
+
+def added_span(state, e):
+    """A stand-in span for text added on an empty spot: it borrows the look of the
+    nearest text (font, size, colour) so the new words match the page."""
+    like = state["spans"][e["like"]] if e.get("like") is not None else None
+    base = like or {"font": "Helvetica", "size": 11.0, "flags": 0, "color": 0}
+    size = base["size"]
+    x, y = e["x"], e["y"]
+    return {"page": e["page"], "text": "", "font": base["font"], "size": size, "flags": base["flags"],
+            "color": base["color"], "bbox": [x, y - size, x, y], "origin": [x, y], "redact": None,
+            "editable": True, "align": "left", "ocr": None}
+
+
+STYLE_WORDS = r"(?:Bold|Italic|Oblique|Regular|Roman|Book|Semibold|SemiBold|Demi|Black|Heavy|Medium|Light)"
+
+
+def styled(sp, e):
+    """The span as the edit wants it drawn: its own size, colour and weight unless overridden."""
+    out = dict(sp)
+    if e.get("size"):
+        out["size"] = float(e["size"])
+    if e.get("color") is not None:
+        out["color"] = int(e["color"])
+    want_b, want_i = e.get("bold"), e.get("italic")
+    if want_b is None and want_i is None:
+        return out
+    bold, italic, _, _ = _flag_style(sp)
+    nb = bold if want_b is None else bool(want_b)
+    ni = italic if want_i is None else bool(want_i)
+    if (nb, ni) == (bold, italic):
+        return out
+    fam = strip_subset(sp["font"])
+    fam = re.sub(r"[-, ]*" + STYLE_WORDS + r"*(?:MT|PS)?$", "", fam)
+    fam = re.sub(r"(?:PS)?(?:MT)?$", "", re.sub(r"[-, ]+$", "", fam)) or "Helvetica"
+    if fam.lower().startswith("times") and not (nb or ni):
+        fam += "-Roman"
+    out["font"] = fam + ({(True, False): "-Bold", (False, True): "-Italic", (True, True): "-BoldItalic"}.get((nb, ni), ""))
+    flags = sp["flags"] & ~(16 | 2)
+    out["flags"] = flags | (16 if nb else 0) | (2 if ni else 0)
+    return out
+
+
 def changed_pages(state):
     """Pages whose edits differ from the last build (only those need a fresh render)."""
     old, new = state.get("built", {}), state["edits"]
     keys = {k for k in set(old) | set(new) if old.get(k) != new.get(k)}
-    return sorted({state["spans"][int(k)]["page"] for k in keys})
+    return sorted({edit_page(state, old.get(k) or new.get(k)) for k in keys})
 
 
 def build(state):
@@ -634,27 +680,34 @@ def build(state):
     cache = {}
     by_page = {}
     for e in state["edits"].values():
-        by_page.setdefault(state["spans"][e["span"]]["page"], []).append(e)
+        by_page.setdefault(edit_page(state, e), []).append(e)
+    boxes = {}
     for pno, edits in by_page.items():
         page = doc[pno]
-        ocr_jobs = [(state["spans"][e["span"]], e) for e in edits if state["spans"][e["span"]].get("ocr")]
+        ocr_jobs = [(state["spans"][e["span"]], e) for e in edits
+                    if not e.get("add") and state["spans"][e["span"]].get("ocr")]
         if ocr_jobs:
             import ocr
             ocr.apply_edits(doc, page, ocr_jobs)
-        edits = [e for e in edits if not state["spans"][e["span"]].get("ocr")]
+        edits = [e for e in edits if e.get("add") or not state["spans"][e["span"]].get("ocr")]
         if not edits:
             continue
-        jobs = []
+        jobs, redact = [], False
         for e in edits:
-            sp = state["spans"][e["span"]]
+            orig = added_span(state, e) if e.get("add") else state["spans"][e["span"]]
+            sp = styled(orig, e)
+            sp["origin"], sp["bbox"] = orig["origin"], orig["bbox"]
             cands = font_candidates(doc, page, sp, cache)  # before redaction
             jobs.append((sp, e, plan_runs(cands, e["text"], e.get("font", "auto"))[0]))
-            page.add_redact_annot(fitz.Rect(sp["redact"]), fill=False, cross_out=False)
-        try:
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE,
-                                  graphics=fitz.PDF_REDACT_LINE_ART_NONE)
-        except TypeError:
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+            if orig.get("redact"):
+                page.add_redact_annot(fitz.Rect(orig["redact"]), fill=False, cross_out=False)
+                redact = True
+        if redact:
+            try:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE,
+                                      graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+            except TypeError:
+                page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
 
         raw_ops = []
         to_pdf = ~page.transformation_matrix
@@ -683,6 +736,8 @@ def build(state):
             y = sp["origin"][1]
             rgb = sp["color"]
             color = ((rgb >> 16 & 255) / 255, (rgb >> 8 & 255) / 255, (rgb & 255) / 255)
+            if e.get("add"):
+                boxes[e["key"]] = [round(x, 2), round(y - size * 0.95, 2), round(x + width, 2), round(y + size * 0.25, 2)]
             for c, t in runs:
                 if isinstance(c, CodeFont):
                     res = _font_resource(doc, page, c.xref)
@@ -713,10 +768,41 @@ def build(state):
             pass
     data = doc.tobytes(garbage=3, deflate=True)
     doc.close()
+    state["boxes"] = boxes
     state["edited"] = data
     if state.get("view"):
         state["view"].close()
     state["view"] = fitz.open("pdf", data)
+
+def clean_style(e):
+    """Size / colour / bold / italic overrides from the editor (missing = keep the original)."""
+    out = {}
+    try:
+        if e.get("size") not in (None, ""):
+            out["size"] = min(400.0, max(2.0, float(e["size"])))
+    except (TypeError, ValueError):
+        pass
+    c = e.get("color")
+    if isinstance(c, str) and re.fullmatch(r"#?[0-9a-fA-F]{6}", c):
+        out["color"] = int(c.lstrip("#"), 16)
+    elif isinstance(c, int) and 0 <= c <= 0xFFFFFF:
+        out["color"] = c
+    for k in ("bold", "italic"):
+        if isinstance(e.get(k), bool):
+            out[k] = e[k]
+    return out
+
+
+def clean_add(st, e):
+    """Text added on an empty spot: page, baseline point and the span whose look it borrows."""
+    pno = int(e["page"])
+    if not 0 <= pno < len(st["check_doc"]):
+        raise tools.ToolError("No such page.")
+    like = e.get("like")
+    like = int(like) if like is not None and 0 <= int(like) < len(st["spans"]) else None
+    key = "a" + re.sub(r"\W", "", str(e["add"]))[:24]
+    return {"key": key, "add": key, "page": pno, "x": float(e["x"]), "y": float(e["y"]), "like": like}
+
 
 def check_ocr(sp, text, font):
     """Editor info for a span read by OCR: the shape matches are the font choices."""
@@ -746,8 +832,12 @@ class NeedPassword(Exception):
     pass
 
 
-def make_state(name, data, password=None):
-    """Open a PDF for editing. Password-protected files are unlocked first."""
+def make_state(name, data, password=None, spans=None, edits=None):
+    """Open a PDF for editing. Password-protected files are unlocked first.
+
+    A file restored from the library passes its saved spans (so scanned pages
+    are not read again) and its saved edits.
+    """
     doc = fitz.open("pdf", data)
     unlocked = False
     if doc.needs_pass:
@@ -756,25 +846,38 @@ def make_state(name, data, password=None):
         data = doc.tobytes(encryption=fitz.PDF_ENCRYPT_NONE, garbage=1)
         doc = fitz.open("pdf", data)
         unlocked = True
-    spans = extract_spans(doc)
+    if spans is None:
+        spans = extract_spans(doc)
     st = {
         "name": name, "orig": data, "spans": spans, "edits": {}, "lock": threading.Lock(),
         "check_doc": doc, "check_cache": {}, "view": None, "unlocked": unlocked,
         "history": [], "future": [],
     }
+    if edits:
+        st["edits"] = {str(e.get("key", e.get("span"))): e for e in edits}
     build(st)
     return st
 
 
+def live(st):
+    """What is on the edited pages besides text: form fields and markup (their ids
+    change whenever the file is rebuilt, so they are sent again after every edit)."""
+    with st["lock"]:
+        view = st["view"]
+        return {"fields": tools.field_list(view), "annots": tools.annot_list(view)}
+
+
 def payload(doc_id, st, **extra):
     doc = st["check_doc"]
+    meta = dict(doc.metadata or {})
+    meta["toc"] = tools.toc_text(st["view"])
     out = {"id": doc_id, "name": st["name"],
            "pages": [{"w": p.rect.width, "h": p.rect.height} for p in doc],
            "spans": st["spans"], "fonts": font_table(doc, st["spans"]),
-           "warning": diagnose(doc, st["spans"]), "meta": doc.metadata or {},
+           "warning": diagnose(doc, st["spans"]), "meta": meta, **live(st),
            "edits": list(st["edits"].values()), "unlocked": st.get("unlocked"),
            "can_undo": bool(st["history"]), "can_redo": bool(st["future"]),
-           "size": len(st["edited"])}
+           "size": len(st["edited"]), "boxes": st.get("boxes", {})}
     out.update(extra)
     return out
 
@@ -786,7 +889,226 @@ def replace_doc(doc_id, st, data, note):
     new["history"] = (st["history"] + [st])[-HISTORY_LIMIT:]
     new["last_note"] = note
     DOCS[doc_id] = new
+    touched(doc_id)
     return new
+
+
+# ------------------------------------------------------------------- library
+# Every open document is listed (DOCS). "Save" also writes it to a folder outside
+# the repo so it survives a restart: the base PDF the edits apply to, the edited
+# PDF, and the edits and text spans as JSON (spans saved so scans are not re-read).
+
+LIB_DIR = os.environ.get("PICA_LIBRARY") or os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "Pica", "library")
+META = {}                      # doc id -> {"opened": order, "rev": n, "saved_rev": n or None}
+LIB_LOCK = threading.Lock()
+_ORDER = iter(range(1, 1 << 62))
+ID_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def lib_path(doc_id, *parts):
+    if not ID_RE.fullmatch(doc_id or ""):
+        raise tools.ToolError("Unknown file.")
+    return os.path.join(LIB_DIR, doc_id, *parts)
+
+
+def lib_saved(doc_id):
+    try:
+        return os.path.isfile(lib_path(doc_id, "doc.json"))
+    except tools.ToolError:
+        return False
+
+
+def lib_read(doc_id):
+    with open(lib_path(doc_id, "doc.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def track(doc_id):
+    """A document became open (opened, made by a tool, or restored from the library)."""
+    META.setdefault(doc_id, {"opened": next(_ORDER), "rev": 0, "saved_rev": None})
+
+
+def touched(doc_id):
+    """The document changed: a saved copy on disk is now out of date."""
+    if doc_id in META:
+        META[doc_id]["rev"] += 1
+
+
+def _write(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def lib_save(doc_id, st):
+    import datetime
+    folder = lib_path(doc_id)
+    os.makedirs(folder, exist_ok=True)
+    with st["lock"]:
+        orig, edited = st["orig"], st["edited"]
+        spans = json.dumps(st["spans"]).encode("utf-8")
+        info = {"name": st["name"], "edits": list(st["edits"].values()),
+                "unlocked": bool(st.get("unlocked")), "pages": st["view"].page_count,
+                "size": len(edited), "saved": datetime.datetime.now().isoformat(timespec="seconds")}
+    _write(os.path.join(folder, "original.pdf"), orig)
+    _write(os.path.join(folder, "edited.pdf"), edited)
+    _write(os.path.join(folder, "spans.json"), spans)
+    _write(os.path.join(folder, "doc.json"), json.dumps(info).encode("utf-8"))  # last: marks it complete
+    track(doc_id)
+    META[doc_id]["saved_rev"] = META[doc_id]["rev"]
+
+
+def lib_restore(doc_id):
+    """Open a saved file again (after a restart). Undo history starts fresh."""
+    with LIB_LOCK:
+        if doc_id in DOCS:
+            return DOCS[doc_id]
+        info = lib_read(doc_id)
+        with open(lib_path(doc_id, "original.pdf"), "rb") as f:
+            orig = f.read()
+        try:
+            with open(lib_path(doc_id, "spans.json"), encoding="utf-8") as f:
+                spans = json.load(f)
+        except Exception:
+            spans = None  # read the text again
+        try:
+            st = make_state(info["name"], orig, spans=spans, edits=info.get("edits"))
+        except Exception as ex:  # edits no longer apply: fall back to the edited PDF as it was saved
+            print(f"Library: rebuilding {doc_id} failed ({ex}); opening the saved edited copy.", flush=True)
+            with open(lib_path(doc_id, "edited.pdf"), "rb") as f:
+                st = make_state(info["name"], f.read())
+        st["unlocked"] = info.get("unlocked", False)
+        DOCS[doc_id] = st
+        track(doc_id)
+        META[doc_id]["saved_rev"] = META[doc_id]["rev"]
+        return st
+
+
+def _close_states(st):
+    """Close every PyMuPDF document a state and its undo/redo history hold."""
+    seen, todo = set(), [st]
+    while todo:
+        s = todo.pop()
+        if id(s) in seen:
+            continue
+        seen.add(id(s))
+        todo += s.get("history", []) + s.get("future", [])
+        s.get("png", {}).clear()
+        for key in ("check_doc", "view"):
+            try:
+                if s.get(key):
+                    s[key].close()
+            except Exception:
+                pass
+
+
+def lib_remove(doc_id):
+    """Close a document (frees it, its history and its renders) and delete its saved copy."""
+    import shutil
+    st = DOCS.pop(doc_id, None)
+    META.pop(doc_id, None)
+    if st:
+        with st["lock"]:
+            _close_states(st)
+    if lib_saved(doc_id):
+        shutil.rmtree(lib_path(doc_id), ignore_errors=True)
+
+
+def lib_list():
+    rows = []
+    for doc_id, st in list(DOCS.items()):
+        m = META.get(doc_id) or {}
+        saved = lib_saved(doc_id)
+        rows.append({"id": doc_id, "name": st["name"], "pages": st["view"].page_count, "size": len(st["edited"]),
+                     "open": True, "saved": saved, "stale": saved and m.get("rev") != m.get("saved_rev"),
+                     "order": m.get("opened", 0)})
+    rows.sort(key=lambda r: r["order"])
+    if os.path.isdir(LIB_DIR):
+        disk = []
+        for doc_id in os.listdir(LIB_DIR):
+            if doc_id in DOCS or not lib_saved(doc_id):
+                continue
+            try:
+                info = lib_read(doc_id)
+            except Exception:
+                continue
+            disk.append({"id": doc_id, "name": info.get("name", "document.pdf"), "pages": info.get("pages"),
+                         "size": info.get("size"), "open": False, "saved": True, "stale": False,
+                         "when": info.get("saved", "")})
+        rows += sorted(disk, key=lambda r: r["when"], reverse=True)
+    return {"files": rows, "folder": LIB_DIR}
+
+
+# ------------------------------------------------------------- saved items
+# Signatures, initials, text blocks and letterheads, kept on this computer next to
+# the library so they survive clearing the browser.
+
+ASSET_DIR = os.environ.get("PICA_ASSETS") or os.path.join(os.path.dirname(LIB_DIR), "assets")
+ASSET_KINDS = ("signature", "initials", "text", "letterhead")
+ASSET_LOCK = threading.Lock()
+
+
+def assets_read():
+    try:
+        with open(os.path.join(ASSET_DIR, "index.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def assets_write(items):
+    os.makedirs(ASSET_DIR, exist_ok=True)
+    _write(os.path.join(ASSET_DIR, "index.json"), json.dumps(items, indent=1).encode("utf-8"))
+
+
+def assets_public(items):
+    return [dict(a, img=f"/api/asset?id={a['id']}") if a.get("has_img") else a for a in items]
+
+
+def asset_add(body):
+    import datetime
+    kind = body.get("kind")
+    if kind not in ASSET_KINDS:
+        raise tools.ToolError("Unknown kind of item.")
+    item = {"id": uuid.uuid4().hex, "kind": kind, "name": (body.get("name") or kind.capitalize()).strip()[:60],
+            "created": datetime.datetime.now().isoformat(timespec="seconds")}
+    for k in ("lines", "size", "color", "align", "bold_first", "pages", "rule", "margin"):
+        if k in body:
+            item[k] = body[k]
+    if isinstance(item.get("lines"), list):
+        item["lines"] = [str(l)[:200] for l in item["lines"]][:12]
+    img = body.get("image") or ""
+    if img:
+        m = re.match(r"data:image/(png|jpeg|webp);base64,(.+)$", img, re.S)
+        if not m:
+            raise tools.ToolError("Images must be PNG, JPEG or WebP.")
+        data = base64.b64decode(m.group(2))
+        if len(data) > 8 * 1024 * 1024:
+            raise tools.ToolError("That image is too big (8 MB at most).")
+        os.makedirs(ASSET_DIR, exist_ok=True)
+        _write(os.path.join(ASSET_DIR, item["id"] + ".img"), data)
+        item["has_img"], item["mime"] = True, "image/" + m.group(1)
+    if kind in ("signature", "initials") and not item.get("has_img"):
+        raise tools.ToolError("A signature needs an image.")
+    with ASSET_LOCK:
+        items = assets_read()
+        items.insert(0, item)
+        assets_write(items)
+    return item
+
+
+def asset_delete(asset_id):
+    if not ID_RE.fullmatch(asset_id or ""):
+        raise tools.ToolError("Unknown item.")
+    with ASSET_LOCK:
+        items = [a for a in assets_read() if a["id"] != asset_id]
+        assets_write(items)
+    try:
+        os.remove(os.path.join(ASSET_DIR, asset_id + ".img"))
+    except OSError:
+        pass
 
 
 def tool_context(st):
@@ -860,6 +1182,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         if u.path == "/api/tools":
             return self._send(200, tools.catalog())
+        if u.path == "/api/library":
+            return self._send(200, lib_list())
+        if u.path == "/api/assets":
+            return self._send(200, assets_public(assets_read()))
+        if u.path == "/api/asset":
+            a = next((a for a in assets_read() if a["id"] == q.get("id") and a.get("has_img")), None)
+            if not a:
+                return self._send(404, {"error": "That item is gone."})
+            with open(os.path.join(ASSET_DIR, a["id"] + ".img"), "rb") as f:
+                return self._send(200, f.read(), a.get("mime", "image/png"))
+        if u.path == "/api/doc":
+            # Switch to an open file, or reopen one saved in the library.
+            doc_id = q.get("id", "")
+            st = DOCS.get(doc_id)
+            if not st:
+                if not lib_saved(doc_id):
+                    return self._send(404, {"error": "That file is no longer open or saved."})
+                try:
+                    st = lib_restore(doc_id)
+                except Exception as ex:
+                    return self._send(500, {"error": f"Could not reopen it: {type(ex).__name__}: {ex}"})
+            return self._send(200, payload(doc_id, st))
         if u.path == "/api/file":
             item = DOWNLOADS.get(q.get("t"))
             if not item:
@@ -893,6 +1237,8 @@ class Handler(BaseHTTPRequestHandler):
             if not st:
                 return
             base = re.sub(r"\.pdf$", "", st["name"], flags=re.I)
+            if q.get("inline"):  # for printing
+                return self._send(200, st["edited"], "application/pdf")
             return self._attachment(base + "-edited.pdf", st["edited"], "application/pdf")
         self._send(404, {"error": "not found"})
 
@@ -909,6 +1255,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(401, {"error": str(ex), "needs_password": True})
                 doc_id = uuid.uuid4().hex
                 DOCS[doc_id] = st
+                track(doc_id)
                 return self._send(200, payload(doc_id, st))
             body = json.loads(self._body() or b"{}")
             if u.path == "/api/tool":
@@ -922,12 +1269,13 @@ class Handler(BaseHTTPRequestHandler):
                     data = st["edited"] if st else None
                     result = tools.run(tool, data, body.get("params"), files, tool_context(st))
                 if isinstance(result, tools.Pdf):
-                    if st:
+                    if st and not result.new_name:
                         new = replace_doc(doc_id, st, result.data, result.note)
                     else:
                         doc_id = uuid.uuid4().hex
-                        name = re.sub(r"\.[^.]+$", "", files[0][0]) + ".pdf" if files else "document.pdf"
+                        name = result.new_name or (re.sub(r"\.[^.]+$", "", files[0][0]) + ".pdf" if files else "document.pdf")
                         new = DOCS[doc_id] = make_state(name, result.data)
+                        track(doc_id)
                     return self._send(200, payload(doc_id, new, note=result.note, replaced=True))
                 if isinstance(result, tools.Download):
                     token = uuid.uuid4().hex
@@ -937,9 +1285,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"download": f"/api/file?t={token}", "name": result.name,
                                             "size": len(result.data), "note": result.note})
                 return self._send(200, {"info": {"title": result.title, "rows": result.rows}, "note": result.note})
+            if u.path == "/api/assets":
+                asset_add(body)
+                return self._send(200, assets_public(assets_read()))
+            if u.path == "/api/assets/delete":
+                asset_delete(body.get("id"))
+                return self._send(200, assets_public(assets_read()))
+            if u.path == "/api/library/delete":
+                for doc_id in body.get("ids", []):
+                    lib_remove(doc_id)
+                return self._send(200, lib_list())
+            if u.path == "/api/library/clear":
+                for doc_id in [r["id"] for r in lib_list()["files"]]:
+                    lib_remove(doc_id)
+                return self._send(200, lib_list())
             st = self._state(body.get("id"))
             if not st:
                 return
+            if u.path == "/api/library/save":
+                lib_save(body["id"], st)
+                return self._send(200, lib_list())
             if u.path == "/api/pages":
                 with st["lock"]:
                     data = reorganize(st["edited"], body.get("pages", []))
@@ -950,19 +1315,26 @@ class Handler(BaseHTTPRequestHandler):
                     prev = st["history"][-1]
                     prev["future"] = [st] + st["future"]
                     DOCS[body["id"]] = prev
+                    touched(body["id"])
                     return self._send(200, payload(body["id"], prev, note="Undone.", replaced=True))
                 if u.path == "/api/redo" and st["future"]:
                     nxt = st["future"][0]
                     nxt["future"] = st["future"][1:]
                     DOCS[body["id"]] = nxt
+                    touched(body["id"])
                     return self._send(200, payload(body["id"], nxt, note="Redone.", replaced=True))
                 return self._send(200, {"nothing": True})
             if u.path == "/api/check":
-                sp = st["spans"][int(body["span"])]
+                style = clean_style(body)
+                if body.get("add"):
+                    sp = added_span(st, clean_add(st, body))
+                else:
+                    sp = st["spans"][int(body["span"])]
                 if sp.get("ocr"):
                     return self._send(200, check_ocr(sp, body.get("text", ""), body.get("font", "m0")))
                 with st["lock"]:
                     doc = st["check_doc"]
+                    sp = dict(styled(sp, style), bbox=sp["bbox"])
                     cands = font_candidates(doc, doc[sp["page"]], sp, st["check_cache"])
                     info = describe(sp, cands, body.get("text", ""), body.get("font", "auto"))
                     names = {"embedded": "From the PDF", "installed": "Installed copy", "standard": "Standard font"}
@@ -973,18 +1345,25 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/edits":
                 edits = {}
                 for e in body.get("edits", []):
-                    sp = st["spans"][int(e["span"])]
-                    if not sp["editable"]:
-                        continue
                     font = e.get("font", "auto")
-                    edits[str(e["span"])] = {"span": int(e["span"]), "text": e.get("text", ""),
-                                             "align": e.get("align", sp["align"]), "font": font,
-                                             "match": int(font[1:]) if re.fullmatch(r"m\d+", font) else 0}
+                    rec = {"text": e.get("text", ""), "font": font,
+                           "match": int(font[1:]) if re.fullmatch(r"m\d+", font) else 0, **clean_style(e)}
+                    if e.get("add"):
+                        rec.update(clean_add(st, e), align="left")
+                        if not rec["text"]:
+                            continue
+                    else:
+                        sp = st["spans"][int(e["span"])]
+                        if not sp["editable"]:
+                            continue
+                        rec.update(key=str(int(e["span"])), span=int(e["span"]), align=e.get("align", sp["align"]))
+                    edits[rec["key"]] = rec
                 with st["lock"]:
                     st["edits"] = edits
                     build(st)
+                touched(body["id"])
                 return self._send(200, {"ok": True, "count": len(edits), "size": len(st["edited"]),
-                                        "changed": st.get("changed", [])})
+                                        "changed": st.get("changed", []), "boxes": st.get("boxes", {}), **live(st)})
         except tools.ToolError as ex:
             return self._send(400, {"error": str(ex)})
         except Exception as ex:  # surface the reason in the UI

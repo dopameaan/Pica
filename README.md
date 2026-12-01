@@ -1,5 +1,5 @@
 # Pica
-PDF Editor with over 43 tools and features running local on your machine, Skip all those scammy pdf editors online and Download PICA
+PDF Editor with over 47 tools and features running local on your machine, Skip all those scammy pdf editors online and Download PICA
 
 ## Run it
 
@@ -16,7 +16,15 @@ You need Python 3.10 or newer. Reading scanned pages uses the OCR engine built i
 
 ## What it does
 
-- **Edit text** in the PDF's own font. Pica finds the font the file was set in, or the closest match by letter shape for scans and text saved as shapes.
+- **Edit text** in the PDF's own font. Pica finds the font the file was set in, or the closest match by letter shape for scans and text saved as shapes. Change size, bold, italic and colour, or add new text anywhere in the look of the nearest line.
+- **Forms:** fill in form fields, draw new ones (text, multi-line, tick box, dropdown, list), or let Pica find the blanks and turn them into fields.
+- **Markup:** highlight, underline, strike out, notes, pen, boxes, circles and arrows.
+- **Sign:** signatures, initials, text blocks (name, title, address) and letterheads, saved on this computer for next time.
 - **Pages:** reorder, rotate, duplicate, delete, insert blank pages, and add more PDFs or images.
-- **43 tools:** merge, split, compress, sign, redact, watermark, page numbers, OCR, password protect and more.
+- **Files:** keep several PDFs open and switch between them, each with its own edits and undo history. Save the ones you want to keep after Pica closes; delete the rest.
+- **47 tools:** merge, split, compress, redact words and patterns (emails, phone and card numbers, also on scans), Bates numbering, bookmarks, web page to PDF, watermark, page numbers, OCR, password protect and more.
 - Your files never leave your computer.
+
+## Licence
+
+Pica is free software under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0), the same licence as PyMuPDF, which it is built on.

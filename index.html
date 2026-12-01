@@ -56,8 +56,15 @@
        stroke-linecap: square; stroke-linejoin: miter; }
 
   /* ---------------------------------------------------------------- header */
-  header { display: flex; align-items: center; gap: 16px; height: 56px; padding: 0 24px;
-           background: var(--paper); }
+  header { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+           height: 56px; padding: 0 24px; background: var(--paper); }
+  .hl, .hr { display: flex; align-items: center; gap: 16px; flex: none; }
+  /* The open file's name sits in the centre of the page; fitTitle() keeps it inside
+     the gap between the side groups (it truncates rather than touch them). */
+  .htitle { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: baseline;
+            gap: 8px; max-width: 32%; min-width: 0; pointer-events: none; }
+  .htitle > * { pointer-events: auto; }
+  .htitle.tight { visibility: hidden; }
   .mark { display: flex; align-items: center; gap: 8px; margin: 0 8px 0 0; font-size: 16px; line-height: 1;
           font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
   .mark::before { content: ""; width: 12px; height: 12px; background: var(--red); }
@@ -69,9 +76,10 @@
   .views button.on::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; background: var(--red); }
   .vn { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
   .views button.on .vn { color: var(--red-ink); }
-  #fileName { flex: 1; min-width: 0; text-align: right; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #fileSize { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #fileName { min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #fileSize { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .chk { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; white-space: nowrap; cursor: pointer; }
+  #bar .chk { height: 32px; padding: 0 10px; color: var(--ink); }
   input[type=checkbox] { accent-color: var(--ink); width: 16px; height: 16px; margin: 0; }
 
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 16px;
@@ -184,6 +192,16 @@
   .seg button.on { background: var(--ink); color: var(--paper); }
   select { height: 32px; border: 1px solid var(--line); border-radius: 0; padding: 0 8px; background: var(--paper); font-size: 13px; }
   #fontMode { max-width: 232px; }
+  #editor .num { width: 64px; height: 28px; padding: 0 4px; border: 1px solid var(--line); background: var(--paper); border-radius: 0;
+                 font-size: 13px; font-variant-numeric: tabular-nums; }
+  #editor .num:focus { outline: none; border-color: var(--ink); }
+  #editor input[type=color] { width: 32px; height: 28px; padding: 2px; border: 1px solid var(--line); background: var(--paper); border-radius: 0; }
+  #fsStyle button { min-width: 28px; font-size: 13px; }
+  #fsStyle button[data-s=italic] { font-style: italic; }
+  #fsStyle button[data-s=bold] { font-weight: 700; }
+  .span.added { outline: 1px dashed var(--red); outline-offset: 1px; }
+  .span.added.pending { background: var(--red-wash); }
+  body.adding .page, body.adding .page img { cursor: crosshair; }
   #fontInfo { margin-top: 12px; font-size: 12.5px; line-height: 18px; background: var(--sunk); padding: 8px 12px; }
   #fontInfo .ok { color: var(--ink); font-weight: 600; } #fontInfo .warn { color: var(--red-ink); } #fontInfo .bad { color: var(--red-ink); font-weight: 600; }
   #fontInfo ul { margin: 4px 0 0; padding-left: 16px; }
@@ -344,9 +362,85 @@
   #keysDlg table { border-collapse: collapse; }
   #keysDlg td { padding: 6px 16px 6px 0; font-size: 13px; border-bottom: 1px solid var(--line); }
 
+  /* ---------------------------------------------------------------- files (library) */
+  .files { position: relative; }
+  .fcount { min-width: 16px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); }
+  #filesBtn:hover .fcount, #filesBtn[aria-expanded="true"] .fcount { color: inherit; }
+  #filesBtn[aria-expanded="true"] { background: var(--ink); color: var(--paper); }
+  :root[data-theme="dark"] #filesBtn[aria-expanded="true"] { background: var(--sunk); color: var(--ink); border-color: var(--red); }
+  .fpanel { position: absolute; top: calc(100% + 10px); right: 0; z-index: 25; width: 448px; max-width: calc(100vw - 32px);
+            max-height: min(72vh, 640px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+            background: var(--paper); border: 1px solid var(--line); box-shadow: 0 12px 32px rgba(0, 0, 0, .16); }
+  .fphead { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 16px 16px 8px; }
+  .fphead h2 { margin: 0; font-size: 20px; line-height: 24px; font-weight: 600; letter-spacing: -.01em; }
+  .fplist { list-style: none; margin: 0; padding: 0 8px 8px; overflow: auto; }
+  .frow { display: flex; align-items: center; gap: 4px; padding-right: 4px; transition: background-color .15s var(--ease); }
+  .frow:hover { background: var(--sunk); }
+  .fmain { flex: 1; min-width: 0; display: grid; gap: 2px; padding: 8px; border: 0; background: none; text-align: left; }
+  .fname { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .fname::before { content: ""; flex: none; width: 8px; height: 8px; background: transparent; }
+  .frow.cur .fname::before { background: var(--red); }
+  :root[data-theme="dark"] .frow.cur .fname::before { background: var(--red-fill); }
+  .fname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fmain .meta { padding-left: 16px; font-variant-numeric: tabular-nums; }
+  .fmain .stale { color: var(--red-ink); }
+  .frow .ib { flex: none; }
+  .fpfoot { display: flex; align-items: center; gap: 12px; padding: 8px 16px 12px; }
+  .fpfoot .meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fpanel .es { margin: 8px 8px 16px; gap: 8px; }
+  .fpanel .es .btn { margin-top: 8px; }
+  /* files on the empty screen */
+  .dlib { margin-top: 56px !important; grid-column: 1 / 8 !important; }
+  .dlib h3 { margin: 0 0 8px; font-size: 13px; line-height: 16px; font-weight: 500; color: var(--ink-2); }
+  .dlib ul { list-style: none; margin: 0 -8px; padding: 0; }
+  .dlib button { display: flex; align-items: baseline; gap: 16px; width: 100%; padding: 8px; border: 0; background: none; text-align: left;
+                 transition: background-color .15s var(--ease); }
+  .dlib button:hover { background: var(--sunk); }
+  .dlib b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dlib .meta { flex: none; font-variant-numeric: tabular-nums; }
+  .askmsg { margin: 0; max-width: 440px; color: var(--ink-2); }
+
+  /* ---------------------------------------------------------------- quick-access modes */
+  #modebar { flex-basis: 100%; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 8px 0 0; }
+  #modebar .meta { padding: 0 8px; }
+  #modebar select { height: 32px; }
+  #mbDone { margin-left: auto; }
+  .sw { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 0; }
+  .sw.on { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .mode-layer { position: absolute; inset: 0; z-index: 6; cursor: crosshair; touch-action: none; }
+  .mode-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .mbox { position: absolute; border: 1.5px dashed #e3000f; background: rgba(227, 0, 15, .06); pointer-events: none; }
+  body[data-mode=markup] .span, body[data-mode=fields] .span, body.placing .fld-box { pointer-events: none; }
+  .fld-box { position: absolute; z-index: 4; padding: 0; border: 0; border-radius: 0; background: rgba(10, 10, 10, .04);
+             outline: 1px dashed rgba(10, 10, 10, .45); cursor: pointer; }
+  .fld-box:hover, .fld-box:focus-visible { background: rgba(227, 0, 15, .08); outline: 1.5px solid #e3000f; }
+  .fld-box.making { z-index: 7; outline: 1.5px solid #0a0a0a; background: rgba(10, 10, 10, .08); }
+  .fld-box .ftag { position: absolute; left: -1px; bottom: 100%; padding: 0 4px; background: #0a0a0a; color: #fff; font-size: 11px;
+                   line-height: 16px; white-space: nowrap; pointer-events: none; }
+  .annot-box { position: absolute; z-index: 7; outline: 1px dashed rgba(10, 10, 10, .4); pointer-events: none; }
+  .annot-box button { position: absolute; top: -11px; right: -11px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
+                      border: 1px solid #0a0a0a; background: #fff; color: #0a0a0a; border-radius: 0; pointer-events: auto; }
+  .annot-box button:hover { background: #e3000f; border-color: #e3000f; color: #fff; }
+  .annot-box .i { width: 12px; height: 12px; }
+  #fieldEd { position: fixed; z-index: 10; width: 340px; background: var(--paper); border: 1px solid var(--line);
+             box-shadow: 0 12px 32px rgba(0, 0, 0, .16); padding: 16px; display: none; }
+  #fieldEd.open { display: block; }
+  #fieldEd .orig { font-size: 12px; line-height: 16px; color: var(--muted); margin-bottom: 8px; }
+  .fl { display: block; margin: 8px 0 4px; font-size: 12px; line-height: 16px; font-weight: 600; }
+  textarea.inp { height: auto; padding: 8px; resize: vertical; }
+  #noteDlg textarea, #signDlg textarea { width: 100%; }
+  /* saved items */
+  .libtabs { display: flex; gap: 4px; margin: 0 0 16px; }
+  .pane { width: 560px; max-width: 100%; }
+  .pane .row2 { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .sgb.wide { width: 200px; display: flex; gap: 8px; align-items: center; justify-content: flex-start; text-align: left; }
+  .sgb.wide img { max-width: 56px; max-height: 40px; }
+  .sgb span { font-size: 10px; line-height: 12px; color: #111; overflow: hidden; }
+  #lhPrev img { max-height: 48px; max-width: 160px; display: block; background: #fff; border: 1px solid var(--line); }
+
   @media (max-width: 1100px) {
-    header { gap: 12px; padding: 0 16px; }
-    .chk { display: none; }
+    header, .hl, .hr { gap: 12px; }
+    header { padding: 0 16px; }
     #toolsView { grid-template-columns: 1fr; }
     .tpanel { border-left: 0; border-top: 1px solid var(--line); }
     #drop { padding: 32px 24px; }
@@ -376,24 +470,40 @@
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v15H5V6"/><path d="M9 6V3h6v3"/></symbol>
   <symbol id="i-page" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5Z"/><path d="M12 10v8M8 14h8"/></symbol>
   <symbol id="i-reverse" viewBox="0 0 24 24"><path d="M7 4v16"/><path d="m3 16 4 4 4-4"/><path d="M17 20V4"/><path d="m13 8 4-4 4 4"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M8 3h8l4 4v11H8Z"/><path d="M4 7v14h12"/></symbol>
+  <symbol id="i-type" viewBox="0 0 24 24"><path d="M5 7V4h14v3"/><path d="M12 4v16"/><path d="M9 20h6"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M3 21h9"/><path d="m14 3 6 6-9 9H5v-6Z"/></symbol>
+  <symbol id="i-form" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6"/><rect x="3" y="14" width="18" height="6"/><path d="M6 7h5M6 17h3"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M3 20c3 0 4-6 7-6s1 4 4 4 3-3 7-3"/><path d="m15 3 4 4-7 7H8v-4Z"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8"/><path d="M6 14h12v7H6Z"/></symbol>
   <symbol id="i-select" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18"/><path d="m8 12 3 3 5-6"/></symbol>
 </svg>
 <header>
+  <div class="hl">
   <h1 class="mark">Pica</h1>
   <nav class="views" aria-label="View">
     <button data-view="edit" class="on" title="Alt+1"><span class="vn">1</span>Edit text</button>
     <button data-view="pages" title="Alt+2"><span class="vn">2</span>Pages</button>
     <button data-view="tools" title="Alt+3"><span class="vn">3</span>Tools</button>
   </nav>
-  <span id="fileName"></span>
-  <span id="fileSize" class="meta"></span>
-  <label class="chk"><input type="checkbox" id="showDates" checked /> Highlight dates</label>
+  </div>
+  <div class="htitle" id="htitle"><span id="fileName"></span><span id="fileSize" class="meta"></span></div>
+  <div class="hr">
+  <div class="files" id="filesWrap">
+    <button class="btn" id="filesBtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="filesPanel" title="Open files and your saved library"><svg class="i"><use href="#i-files"/></svg>Files<span class="fcount" id="filesCount"></span></button>
+    <div class="fpanel" id="filesPanel" role="dialog" aria-label="Files" hidden>
+      <div class="fphead"><h2>Files</h2><span class="meta" id="fpSub"></span></div>
+      <ul class="fplist" id="fpList"></ul>
+      <div class="fpfoot"><span class="meta" id="fpFolder"></span><button class="ib" id="fpClear"><svg class="i"><use href="#i-trash"/></svg>Clear all</button></div>
+    </div>
+  </div>
   <button class="btn" id="openBtn"><svg class="i"><use href="#i-open"/></svg>Open</button>
   <input type="file" id="file" accept="application/pdf,.pdf" hidden />
   <button class="btn primary" id="download" disabled><svg class="i"><use href="#i-download"/></svg>Download PDF</button>
   <span class="hsep"></span>
   <button class="ib sq" id="themeBtn" title="Black and red / paper" aria-label="Switch theme"><svg class="i"><use href="#i-contrast"/></svg></button>
   <button class="ib sq" id="keysBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><svg class="i"><use href="#i-keys"/></svg></button>
+  </div>
 </header>
 <div id="bar">
   <span class="grp">
@@ -419,7 +529,34 @@
   </span>
   <span class="sep edit-only"></span>
   <button class="ib edit-only" id="origBtn" title="Hold to see the original (or hold O)"><svg class="i"><use href="#i-eye"/></svg>Original</button>
+  <label class="chk edit-only" title="Mark every date found in the text"><input type="checkbox" id="showDates" checked /> Highlight dates</label>
+  <span class="sep edit-only"></span>
+  <span class="grp edit-only">
+    <button class="ib" id="addTextBtn" aria-pressed="false" title="Type new text anywhere on a page"><svg class="i"><use href="#i-type"/></svg>Add text</button>
+    <button class="ib" id="markBtn" aria-pressed="false" title="Highlight, comment, draw and point"><svg class="i"><use href="#i-mark"/></svg>Markup</button>
+    <button class="ib" id="fieldsBtn" aria-pressed="false" title="Draw, rename and find form fields"><svg class="i"><use href="#i-form"/></svg>Form fields</button>
+    <button class="ib" id="signBtn" title="Signatures, initials, text blocks and letterheads"><svg class="i"><use href="#i-pen"/></svg>Sign</button>
+    <button class="ib" id="printBtn" title="Print (Ctrl+P)"><svg class="i"><use href="#i-print"/></svg>Print</button>
+  </span>
   <span id="pageInd" class="edit-only"></span>
+  <div id="modebar" class="edit-only" hidden>
+    <span class="grp" id="mbAdd"><span class="meta">Click an empty spot on a page and type. New text takes the font, size and colour of the nearest line.</span></span>
+    <span class="grp" id="mbMark">
+      <button class="ib on" data-mt="highlight">Highlight</button><button class="ib" data-mt="underline">Underline</button><button class="ib" data-mt="strike">Strike out</button>
+      <button class="ib" data-mt="note">Note</button><button class="ib" data-mt="ink">Pen</button><button class="ib" data-mt="rect">Box</button>
+      <button class="ib" data-mt="ellipse">Circle</button><button class="ib" data-mt="arrow">Arrow</button>
+      <span class="sep"></span>
+      <button class="sw on" data-c="#ffd400" style="background:#ffd400" title="Yellow" aria-label="Yellow"></button><button class="sw" data-c="#3ccf6e" style="background:#3ccf6e" title="Green" aria-label="Green"></button><button class="sw" data-c="#2f80ed" style="background:#2f80ed" title="Blue" aria-label="Blue"></button><button class="sw" data-c="#e3000f" style="background:#e3000f" title="Red" aria-label="Red"></button><button class="sw" data-c="#111111" style="background:#111111" title="Black" aria-label="Black"></button>
+      <span class="meta" id="mbMarkHint"></span>
+    </span>
+    <span class="grp" id="mbFields">
+      <label class="meta" for="ftType">New field</label>
+      <select id="ftType"><option value="text">Text</option><option value="multiline">Multi-line text</option><option value="checkbox">Tick box</option><option value="combo">Dropdown</option><option value="list">List</option></select>
+      <span class="meta">Drag on a page to draw it. Click a field to rename it or change its choices.</span>
+      <button class="ib" id="ftDetect">Find fields automatically</button>
+    </span>
+    <button class="ib" id="mbDone">Done</button>
+  </div>
 </div>
 <main>
   <aside>
@@ -439,8 +576,9 @@
         <button class="btn primary" onclick="document.getElementById('openBtn').click()"><svg class="i"><use href="#i-open"/></svg>Open a PDF</button>
         <span class="meta">or drop it anywhere</span>
       </div>
+      <div class="dlib" id="dlib" hidden><h3>Your files</h3><ul></ul></div>
       <dl class="dstats">
-        <div><dt id="toolCount">43</dt><dd>Tools for pages and files</dd></div>
+        <div><dt id="toolCount">47</dt><dd>Tools for pages and files</dd></div>
         <div><dt>77</dt><dd>Typefaces it can match by shape</dd></div>
         <div><dt>0</dt><dd>Files sent off this computer</dd></div>
       </dl>
@@ -463,12 +601,24 @@
     <label for="fontMode">Font</label>
     <select id="fontMode"></select>
   </div>
+  <div class="row" id="styleRow">
+    <label for="fsSize">Size</label>
+    <input type="number" id="fsSize" class="num" min="2" max="400" step="0.5" aria-label="Font size in points" />
+    <div class="seg" id="fsStyle"><button type="button" data-s="bold" title="Bold" aria-pressed="false">B</button><button type="button" data-s="italic" title="Italic" aria-pressed="false">I</button></div>
+    <label for="fsColor">Colour</label>
+    <input type="color" id="fsColor" aria-label="Text colour" />
+  </div>
   <div id="fontInfo">Checking font…</div>
   <div class="actions">
     <button class="btn small left" id="revert" hidden>Undo this edit</button>
     <button class="btn small" id="cancel">Cancel</button>
     <button class="btn small primary" id="apply">Apply</button>
   </div>
+</div>
+<div id="fieldEd" role="dialog" aria-label="Form field">
+  <div class="orig" id="feTitle"></div>
+  <div id="feBody"></div>
+  <div class="actions"><button class="btn small left" id="feDel" hidden>Delete field</button><button class="btn small" id="feCancel">Cancel</button><button class="btn small primary" id="feOk">Apply</button></div>
 </div>
 <section id="pagesView" class="viewpane" hidden>
   <div class="ptools">
@@ -512,9 +662,20 @@
   <div class="acts"><button class="btn small" id="pwCancel">Cancel</button><button class="btn small primary" id="pwOk">Open</button></div>
 </dialog>
 
+<dialog id="noteDlg">
+  <h2>Note</h2>
+  <textarea id="noteText" class="inp" rows="4" placeholder="Your comment"></textarea>
+  <div class="acts"><button class="btn small" id="noteNo">Cancel</button><button class="btn small primary" id="noteYes">Add note</button></div>
+</dialog>
+
 <dialog id="signDlg">
+  <div class="libtabs" role="tablist">
+    <button class="ib on" data-lk="signature" role="tab">Signature</button><button class="ib" data-lk="initials" role="tab">Initials</button>
+    <button class="ib" data-lk="text" role="tab">Text block</button><button class="ib" data-lk="letterhead" role="tab">Letterhead</button>
+  </div>
   <h2 id="signTitle">Your signature</h2>
   <div id="sigSaved" class="sigsaved" hidden></div>
+  <div id="padPane" class="pane">
   <div class="sigtabs">
     <button class="ib on" data-st="draw">Draw</button>
     <button class="ib" data-st="type">Type</button>
@@ -529,6 +690,32 @@
   <div id="sigUpload" hidden style="margin-bottom:8px"><input type="file" id="sigFile" accept="image/*" /></div>
   <canvas id="sigCanvas" width="560" height="200"></canvas>
   <div class="acts"><button class="btn small" id="sigClear">Clear</button><label class="chk sigkeep"><input type="checkbox" id="sigKeep" checked /> Save for next time</label><button class="btn small" id="sigCancel">Cancel</button><button class="btn small primary" id="sigOk">Place on page</button></div>
+  </div>
+  <div id="textPane" class="pane" hidden>
+    <label class="fl" for="tbLines">Lines</label>
+    <textarea id="tbLines" class="inp" rows="4" placeholder="Jordan Example&#10;Clinic Manager&#10;Harbor Clinic"></textarea>
+    <div class="row2"><label class="chk"><input type="checkbox" id="tbBold" checked /> Bold first line</label></div>
+    <div class="acts"><label class="chk sigkeep"><input type="checkbox" id="tbKeep" checked /> Save for next time</label><button class="btn small" data-close>Cancel</button><button class="btn small primary" id="tbOk">Place on page</button></div>
+  </div>
+  <div id="lhPane" class="pane" hidden>
+    <label class="fl" for="lhLogo">Logo (optional)</label>
+    <div class="row2" style="margin-top:0"><input type="file" id="lhLogo" accept="image/png,image/jpeg,image/webp" /><span id="lhPrev"></span></div>
+    <label class="fl" for="lhLines">Lines</label>
+    <textarea id="lhLines" class="inp" rows="3" placeholder="Harbor Clinic&#10;12 Pier Road, Springfield&#10;hello@harbor.example"></textarea>
+    <div class="row2">
+      <label class="meta">Align <select id="lhAlign"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></label>
+      <label class="meta">Pages <select id="lhPages"><option value="first">First page</option><option value="all">Every page</option></select></label>
+      <label class="chk"><input type="checkbox" id="lhRule" /> Line under it</label>
+    </div>
+    <p class="meta">It goes in the top margin, over whatever is there. Undo takes it off.</p>
+    <div class="acts"><label class="chk sigkeep"><input type="checkbox" id="lhKeep" checked /> Save for next time</label><button class="btn small" data-close>Cancel</button><button class="btn small primary" id="lhOk">Add to the PDF</button></div>
+  </div>
+</dialog>
+
+<dialog id="askDlg">
+  <h2 id="askTitle"></h2>
+  <p class="askmsg" id="askMsg"></p>
+  <div class="acts"><button class="btn small" id="askNo">Cancel</button><button class="btn small primary" id="askYes">Delete</button></div>
 </dialog>
 
 <dialog id="keysDlg">
@@ -538,13 +725,14 @@
     <tr><td><kbd>Ctrl</kbd> <kbd>F</kbd></td><td>Find text; <kbd>Enter</kbd> next, <kbd>Shift</kbd> <kbd>Enter</kbd> previous</td></tr>
     <tr><td><kbd>Ctrl</kbd> <kbd>K</kbd></td><td>Search tools</td></tr>
     <tr><td><kbd>Ctrl</kbd> <kbd>S</kbd></td><td>Download the edited PDF</td></tr>
+    <tr><td><kbd>Ctrl</kbd> <kbd>P</kbd></td><td>Print the edited PDF</td></tr>
     <tr><td><kbd>Ctrl</kbd> <kbd>=</kbd> / <kbd>−</kbd> / <kbd>0</kbd></td><td>Zoom in / out / fit</td></tr>
     <tr><td>hold <kbd>O</kbd></td><td>Peek at the original</td></tr>
     <tr><td><kbd>Alt</kbd> <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>Edit text / Pages / Tools</td></tr>
     <tr><td>Pages: <kbd>R</kbd> / <kbd>Shift</kbd> <kbd>R</kbd></td><td>Rotate selected right / left</td></tr>
     <tr><td>Pages: <kbd>Delete</kbd>, <kbd>Ctrl</kbd> <kbd>D</kbd>, <kbd>Ctrl</kbd> <kbd>A</kbd></td><td>Delete, duplicate, select all</td></tr>
     <tr><td>Pages: click, <kbd>Shift</kbd> click, <kbd>Ctrl</kbd> click</td><td>Select one, a range, or toggle</td></tr>
-    <tr><td><kbd>Esc</kbd></td><td>Close / cancel placing</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Close / cancel placing / leave Add text, Markup or Form fields</td></tr>
   </table>
   <div class="acts"><button class="btn small" onclick="this.closest('dialog').close()">Close</button></div>
 </dialog>
@@ -617,7 +805,27 @@ function renderPages() {
     }
     wrap.appendChild(el);
   });
-  markEdited();
+  markEdited(); drawAdds();
+}
+
+// Text added on an empty spot: a dashed box over it, so it can be changed again.
+function addSpan(key) {
+  const e = edits[key] || {};
+  const like = e.like != null ? doc.spans[e.like] : null;
+  return { id: key, add: true, page: e.page, x: e.x, y: e.y, like: e.like ?? null, text: '', editable: true, ocr: false, align: 'left',
+           font: like ? like.font : 'Helvetica', size: like ? like.size : 11, flags: like ? like.flags : 0, color: like ? like.color : 0 };
+}
+function drawAdds() {
+  document.querySelectorAll('.span.added').forEach((b) => b.remove());
+  for (const [key, r] of Object.entries(doc.boxes || {})) {
+    const e = edits[key]; if (!e) continue;
+    const el = document.querySelector(`.page[data-page="${e.page}"]`); if (!el) continue;
+    const p = doc.pages[e.page], b = document.createElement('button');
+    b.className = 'span added'; b.dataset.id = key; b.title = 'Added text · click to change';
+    Object.assign(b.style, { left: `${r[0] / p.w * 100}%`, top: `${r[1] / p.h * 100}%`, width: `${(r[2] - r[0]) / p.w * 100}%`, height: `${(r[3] - r[1]) / p.h * 100}%` });
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); openEditor(addSpan(key), b); });
+    el.appendChild(b);
+  }
 }
 
 function refreshImages() {
@@ -633,13 +841,15 @@ function renderSide() {
   const ul = $('#edits');
   const list = Object.values(edits);
   ul.innerHTML = list.length ? '' : '<li class="empty">Click any text on the page to change it.</li>';
-  for (const e of list) {
-    const s = doc.spans[e.span];
+  for (const [key, e] of Object.entries(edits)) {
+    const s = e.add ? addSpan(key) : doc.spans[e.span];
     const li = document.createElement('li');
     li.className = 'click';
-    li.innerHTML = `<div class="edit-row"><div class="txt"><s>${esc(s.text)}</s><br>${esc(e.text) || '<em class="meta">(removed)</em>'}<div class="meta">Page ${s.page + 1}</div></div><button class="x" title="Undo this edit" aria-label="Undo this edit">×</button></div>`;
+    li.innerHTML = e.add
+      ? `<div class="edit-row"><div class="txt"><em class="meta">Added</em><br>${esc(e.text)}<div class="meta">Page ${e.page + 1}</div></div><button class="x" title="Remove this text" aria-label="Remove this text">×</button></div>`
+      : `<div class="edit-row"><div class="txt"><s>${esc(s.text)}</s><br>${esc(e.text) || '<em class="meta">(removed)</em>'}<div class="meta">Page ${s.page + 1}</div></div><button class="x" title="Undo this edit" aria-label="Undo this edit">×</button></div>`;
     li.addEventListener('click', () => jumpTo(s));
-    li.querySelector('.x').addEventListener('click', (ev) => { ev.stopPropagation(); delete edits[e.span]; commit(); });
+    li.querySelector('.x').addEventListener('click', (ev) => { ev.stopPropagation(); delete edits[key]; commit(); });
     ul.appendChild(li);
   }
   $('#download').disabled = !list.length;
@@ -674,6 +884,7 @@ function renderSide() {
 
 function jumpTo(s) {
   const b = document.querySelector(`.span[data-id="${s.id}"]`);
+  if (!b && s.add) return document.querySelector(`.page[data-page="${s.page}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   if (!b) return;
   b.scrollIntoView({ block: 'center', behavior: 'smooth' });
   setTimeout(() => openEditor(s, b), 400);
@@ -688,7 +899,9 @@ function openEditor(s, anchor) {
   document.querySelectorAll('.span.active').forEach((x) => x.classList.remove('active'));
   anchor.classList.add('active');
   const e = edits[s.id];
-  $('#origText').textContent = s.ocr
+  $('#origText').textContent = s.add
+    ? `New text   ·   set like ${s.font}, ${s.size}pt${s.like != null ? ' (the nearest line)' : ''}`
+    : s.ocr
     ? `Read by OCR: ${s.text}   ·   looks like ${s.font}, ${s.size}pt`
     : `Original: ${s.text}   ·   ${s.font}, ${s.size}pt`;
   $('#newText').value = e ? e.text : s.text;
@@ -697,6 +910,9 @@ function openEditor(s, anchor) {
   fm.innerHTML = '';
   fm.dataset.want = e ? e.font : (s.ocr ? 'm0' : 'auto');
   $('#revert').hidden = !e;
+  $('#revert').textContent = s.add ? 'Remove this text' : 'Undo this edit';
+  $('#alignSeg').hidden = !!s.add; $('#alignSeg').previousElementSibling.hidden = !!s.add;
+  setStyleUI(s, e);
   setAlign(align);
   const ed = $('#editor');
   ed.classList.add('open');
@@ -710,7 +926,36 @@ function openEditor(s, anchor) {
   check();
 }
 
+// Size, weight and colour: shown as the span has them, sent only when changed.
+function spanStyle(s) {
+  return { size: s.size, color: '#' + (s.color >>> 0).toString(16).padStart(6, '0').slice(-6),
+           bold: !!(s.flags & 16) || /bold|black|heavy/i.test(s.font), italic: !!(s.flags & 2) || /italic|oblique/i.test(s.font) };
+}
+function setStyleUI(s, e) {
+  const base = spanStyle(s), cur = { ...base };
+  if (e) {
+    if (e.size) cur.size = e.size;
+    if (e.color != null) cur.color = typeof e.color === 'number' ? '#' + e.color.toString(16).padStart(6, '0') : e.color;
+    if (e.bold != null) cur.bold = e.bold;
+    if (e.italic != null) cur.italic = e.italic;
+  }
+  $('#fsSize').value = Math.round(cur.size * 10) / 10;
+  $('#fsColor').value = cur.color;
+  document.querySelectorAll('#fsStyle button').forEach((b) => { const on = !!cur[b.dataset.s]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  $('#fsStyle').hidden = !!s.ocr;  // OCR text keeps the matched face; pick another from Font instead
+}
+function readStyle(s) {
+  const base = spanStyle(s), out = {};
+  const size = parseFloat($('#fsSize').value);
+  if (size && Math.abs(size - base.size) > 0.05) out.size = size;
+  if ($('#fsColor').value.toLowerCase() !== base.color.toLowerCase()) out.color = $('#fsColor').value;
+  document.querySelectorAll('#fsStyle button').forEach((b) => { const on = b.classList.contains('on'); if (on !== base[b.dataset.s]) out[b.dataset.s] = on; });
+  return out;
+}
+function addInfo(s) { return s.add ? { add: s.id.slice(1), page: s.page, x: s.x, y: s.y, like: s.like } : {}; }
+
 function closeEditor() {
+  document.querySelectorAll('.span.added.pending').forEach((b) => b.remove());
   $('#editor').classList.remove('open');
   document.querySelectorAll('.span.active').forEach((x) => x.classList.remove('active'));
   current = null;
@@ -728,7 +973,7 @@ function check() {
     const s = current;
     const fm = $('#fontMode');
     try {
-      const j = await api('/api/check', { id: doc.id, span: s.id, text: $('#newText').value, font: fm.value || fm.dataset.want });
+      const j = await api('/api/check', { id: doc.id, span: s.add ? null : s.id, text: $('#newText').value, font: fm.value || fm.dataset.want, ...readStyle(s), ...addInfo(s) });
       if (current !== s) return;
       if (!fm.options.length) {
         fm.innerHTML = j.choices.map((c) => `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join('');
@@ -746,7 +991,7 @@ function check() {
       const lines = j.fonts.map((f) => `<li>${esc(f.label)}${j.fonts.length > 1 && f.chars ? ` <span class="meta">for ${esc(f.chars)}</span>` : ''}</li>`).join('');
       const dw = j.width_new - j.width_old;
       const width = Math.abs(dw) < 0.5 ? 'Same width as before.' : `${Math.abs(dw).toFixed(1)}pt ${dw > 0 ? 'wider' : 'narrower'} than before.`;
-      info.innerHTML = `${head}<ul>${lines}</ul><div class="meta" style="margin-top:4px">${width}</div>`;
+      info.innerHTML = `${head}<ul>${lines}</ul>${s.add ? '' : `<div class="meta" style="margin-top:4px">${width}</div>`}`;
     } catch (e) { $('#fontInfo').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
   }, 120);
 }
@@ -756,7 +1001,10 @@ async function commit() {
   $('#busy').textContent = 'Working…';
   try {
     const r = await api('/api/edits', { id: doc.id, edits: Object.values(edits) });
-    refreshImages(r && r.changed); markEdited(); renderSide();
+    doc.boxes = r.boxes || {};
+    if (r.fields) { doc.fields = r.fields; doc.annots = r.annots; }
+    refreshImages(r && r.changed); markEdited(); drawAdds(); renderSide();
+    if (window.drawLive) window.drawLive();
   } catch (e) { toast(e.message); }
   busy(false);
 }
@@ -765,20 +1013,29 @@ function apply() {
   if (!current) return;
   const s = current, text = $('#newText').value;
   const font = $('#fontMode').value || $('#fontMode').dataset.want;
-  const untouched = text === s.text && align === s.align && (font === 'auto' || font === 'm0');
+  const style = readStyle(s);
+  if (s.add) {
+    if (!text.trim()) { const had = s.id in edits; delete edits[s.id]; closeEditor(); if (had) commit(); return; }
+    edits[s.id] = { ...addInfo(s), text, align: 'left', font, ...style };
+    closeEditor(); commit(); return;
+  }
+  const untouched = text === s.text && align === s.align && (font === 'auto' || font === 'm0') && !Object.keys(style).length;
   if (untouched) delete edits[s.id];
-  else edits[s.id] = { span: s.id, text, align, font };
+  else edits[s.id] = { span: s.id, text, align, font, ...style };
   closeEditor(); commit();
 }
 
 $('#newText').addEventListener('input', check);
 $('#fontMode').addEventListener('change', check);
+$('#fsSize').addEventListener('input', check);
+$('#fsColor').addEventListener('input', check);
+$('#fsStyle').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); check(); });
 $('#alignSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setAlign(b.dataset.a); });
 $('#apply').addEventListener('click', apply);
 $('#cancel').addEventListener('click', closeEditor);
 $('#revert').addEventListener('click', () => { if (current) { delete edits[current.id]; closeEditor(); commit(); } });
 $('#newText').addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeEditor(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (current) e.picaClosed = true; closeEditor(); } });
 document.addEventListener('mousedown', (e) => { if (current && !e.target.closest('#editor') && !e.target.closest('.span')) closeEditor(); });
 $('#viewer').addEventListener('scroll', () => { if (current) closeEditor(); });
 
@@ -809,10 +1066,29 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   const ZOOMS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 2.5, 3];
 
   // ------------------------------------------------------------ loading
-  function editsFrom(list) { const m = {}; for (const e of list || []) m[e.span] = { span: e.span, text: e.text, align: e.align, font: e.font }; return m; }
+  function editsFrom(list) {
+    const m = {};
+    for (const e of list || []) {
+      const { match, key, ...rest } = e;
+      if (e.add) m[key] = { ...rest, add: key.slice(1) }; else m[e.span] = rest;
+    }
+    return m;
+  }
 
   function loadDoc(j) {
     closeEditor();
+    // Switching to another file: park this one's undo stack, zoom, scroll and
+    // pending page changes, and bring back the other file's if it had any.
+    const switching = !doc || doc.id !== j.id;
+    if (switching) {
+      if (S.mode) setMode(null);
+      stashDoc();
+      const keep = DS[j.id] || {};
+      delete DS[j.id];
+      S.actions = keep.actions || []; S.redo = keep.redo || []; S.dirty = !!keep.dirty;
+      S.zoom = keep.zoom || 0; S.scroll = keep.scroll || 0; S.result = null;
+      S.keepPages = keep.pages ? { pages: keep.pages, sel: keep.sel } : null;
+    }
     doc = j; edits = editsFrom(j.edits); S.lastEdits = clone(edits); version++;
     $('#fileName').textContent = doc.name;
     $('#fileSize').textContent = doc.size ? '· ' + fmtSize(doc.size) : '';
@@ -821,10 +1097,14 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     renderPages(); renderSide();
     const w = $('#warning'); w.hidden = !doc.warning; w.textContent = doc.warning || '';
     S.pages = null; S.sel.clear();
+    if (switching && S.keepPages) { S.pages = S.keepPages.pages; S.sel = S.keepPages.sel; }
+    S.keepPages = null;
     if (S.view === 'pages') renderThumbs();
     renderToolList();
     if (S.view === 'tools') renderToolPanel(true);
     syncUndo();
+    if (switching) { if (S.zoom > 1.3) refreshImages(); restoreScroll(); }
+    fitTitle(); refreshLib();
   }
 
   openFile = async function (file, password) {
@@ -832,7 +1112,6 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     const isPdf = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
     if (!isPdf && /^image\//.test(file.type)) return quickTool('images_to_pdf', { size: 'fit' }, [file], 'Image opened as a PDF.');
     if (!isPdf) return toast('That is not a PDF.');
-    if (S.dirty && doc && !password && !confirm('Open another file? Changes you have not downloaded will be lost.')) return;
     busy(true);
     $('#busy').textContent = 'Reading the PDF. Scanned pages take a moment.';
     try {
@@ -847,8 +1126,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
         return;
       }
       if (!r.ok) throw new Error(j.error);
-      S.actions = []; S.redo = []; S.dirty = !!j.unlocked;
-      loadDoc(j);
+      loadDoc(j); S.dirty = !!j.unlocked;
       if (j.unlocked) toast('Unlocked. The edited copy is saved without the password.');
     } catch (e) { toast(e.message); }
     busy(false);
@@ -878,7 +1156,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     $('#download').disabled = !doc || !(Object.keys(edits).length || doc.can_undo || doc.unlocked || S.dirty);
   };
   const _renderPages = renderPages;
-  renderPages = function () { _renderPages(); applyZoom(); runFind(false); updatePageInd(); };
+  renderPages = function () { _renderPages(); applyZoom(); runFind(false); updatePageInd(); drawLive(); };
   refreshImages = function (pages) {
     // After a text edit only the pages it touched are fetched again.
     version++;
@@ -891,10 +1169,10 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (fromHistory !== true) { S.actions.push({ type: 'edits', before: S.lastEdits, label: 'text edit' }); S.redo = []; }
     await _commit();
     S.lastEdits = clone(edits); S.dirty = true;
-    renderSide(); runFind(false); syncUndo();
+    renderSide(); runFind(false); syncUndo(); refreshLib();
   };
   $('#download').addEventListener('click', () => { S.dirty = false; });
-  addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+  addEventListener('beforeunload', (e) => { if (S.dirty || Object.values(DS).some((d) => d.dirty)) { e.preventDefault(); e.returnValue = ''; } });
 
   // ------------------------------------------------------------ undo / redo
   function syncUndo() {
@@ -987,7 +1265,12 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     document.querySelectorAll('.page').forEach((el) => { if (el.getBoundingClientRect().top < mid) n = +el.dataset.page + 1; });
     $('#pageInd').textContent = `Page ${n} / ${doc.pages.length}`;
   }
-  $('#viewer').addEventListener('scroll', () => requestAnimationFrame(updatePageInd), { passive: true });
+  $('#viewer').addEventListener('scroll', () => { S.scroll = $('#viewer').scrollTop; requestAnimationFrame(updatePageInd); }, { passive: true });
+  function restoreScroll() {
+    const v = $('#viewer'), y = S.scroll || 0;
+    if (!doc || document.querySelector('main').hidden) return;
+    v.scrollTop = y; S.scroll = v.scrollTop; updatePageInd();  // page boxes have their size before images load
+  }
 
   // ------------------------------------------------------------ find & replace
   function spanText(s) { return edits[s.id] ? edits[s.id].text : s.text; }
@@ -1035,6 +1318,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   // ------------------------------------------------------------ views
   function setView(v) {
     if (!['edit', 'pages', 'tools'].includes(v)) return;
+    if (v !== 'edit' && S.mode) setMode(null);
     S.view = v;
     document.querySelectorAll('.views button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
     document.querySelector('main').hidden = v !== 'edit';
@@ -1045,6 +1329,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (S.place && v !== 'edit') endPlace();
     if (v === 'pages') renderThumbs();
     if (v === 'tools') { renderToolList(); renderToolPanel(); }
+    if (v === 'edit') restoreScroll();
   }
   document.querySelectorAll('.views button').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
 
@@ -1289,7 +1574,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (!keepResult) S.result = null;
     panel.innerHTML = `<h2>${esc(t.title)}</h2><p class="desc">${esc(t.desc)}</p>`;
     if (t.special) {
-      const label = { sign: 'Create signature', stamp: 'Choose image', redact: 'Start: drag over a page' }[t.special];
+      const label = { sign: 'Open signatures & letterheads', stamp: 'Choose image', redact: 'Start: drag over a page' }[t.special];
       panel.insertAdjacentHTML('beforeend', `<p class="hint">${t.special === 'redact'
         ? 'Whatever is under the box (text, images, drawings) is deleted from the file, not just covered.'
         : 'After that, drag a box on the page where it should go. Use Undo if it lands wrong.'}</p>
@@ -1343,8 +1628,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     try {
       const j = await callTool(t.id, params, files);
       if (j.replaced) {
-        const fresh = !doc;
-        if (fresh) { S.actions = []; S.redo = []; S.dirty = true; loadDoc(j); } else docChanged(j, t.title.toLowerCase());
+        if (!doc || j.id !== doc.id) { loadDoc(j); S.dirty = true; } else docChanged(j, t.title.toLowerCase());
         toast(j.note || 'Done.');
       } else if (j.download) { saveFile(j); toast(j.note || `Saved ${j.name}`); }
       showResult(j);
@@ -1356,7 +1640,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     try {
       const j = await callTool(id, params, files);
       if (raw) { busy(false); return j; }
-      if (j.replaced) { if (!doc) { S.actions = []; S.redo = []; loadDoc(j); } else docChanged(j, id.replace(/_/g, ' ')); S.dirty = true; }
+      if (j.replaced) { if (!doc || j.id !== doc.id) loadDoc(j); else docChanged(j, id.replace(/_/g, ' ')); S.dirty = true; }
       toast(note || j.note || 'Done.');
       busy(false); return j;
     } catch (e) { toast(e.message); }
@@ -1374,9 +1658,14 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     }
     openSign();
   }
-  function startPlace(kind, dataUrl) {
+  function startPlace(kind, dataUrl, extra) {
     setView('edit');
-    S.place = { kind, dataUrl, aspect: 3 };
+    if (S.mode) setMode(null);
+    S.place = { kind, dataUrl, aspect: 3, extra };
+    if (extra && extra.lines) {
+      const longest = Math.max(...extra.lines.map((l) => l.length), 4);
+      S.place.aspect = (longest * 0.55) / (extra.lines.length * 1.25);
+    }
     if (dataUrl) { const im = new Image(); im.onload = () => (S.place && (S.place.aspect = im.width / im.height)); im.src = dataUrl; }
     document.body.classList.add('placing');
     $('#placeHint').textContent = kind === 'redact'
@@ -1399,6 +1688,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     const box = document.createElement('div');
     box.className = 'place-box' + (S.place.kind === 'redact' ? ' redact' : '');
     if (S.place.dataUrl) box.innerHTML = `<img src="${S.place.dataUrl}" alt="">`;
+    const extra = S.place.extra;
     layer.appendChild(box);
     const draw = (x1, y1) => Object.assign(box.style, { left: Math.min(x0, x1) + 'px', top: Math.min(y0, y1) + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px' });
     draw(x0, y0);
@@ -1415,12 +1705,13 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
         draw(c, d); Object.assign(box.style, { left: a + 'px', top: b + 'px' });
       }
       const k = doc.pages[pageEl.dataset.page].w / r.width;
-      const params = { page: +pageEl.dataset.page, rect: [a * k, b * k, c * k, d * k], kind: S.place.kind };
+      const params = { page: +pageEl.dataset.page, rect: [a * k, b * k, c * k, d * k], kind: S.place.kind, ...(extra || {}) };
       const files = S.place.dataUrl ? [{ name: 'image.png', b64: S.place.dataUrl.split(',')[1] }] : [];
-      const label = S.place.kind === 'redact' ? 'redaction' : S.place.kind === 'sign' ? 'signature' : 'image';
+      const label = { redact: 'redaction', sign: 'signature', initials: 'initials', text: 'text block' }[S.place.kind] || 'image';
+      const tool = S.place.kind === 'text' ? 'place_text' : 'place';
       endPlace();
       busy(true);
-      try { const j = await callTool('place', params, files); docChanged(j, label); toast(j.note); }
+      try { const j = await callTool(tool, params, files); docChanged(j, label); toast(j.note); }
       catch (err) { toast(err.message); }
       busy(false);
     };
@@ -1442,30 +1733,96 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     do { cx.font = `${size}px "${$('#sigFont').value}", cursive`; size -= 2; } while (cx.measureText(t).width > 520 && size > 16);
     cx.fillText(t, 20, 100); inked = true;
   }
-  function openSign() {
-    sizeCanvas(); setSigMode('draw'); clearSig(); drawSaved(); $('#signDlg').showModal();
+  // ------------------------------------------------------------ saved items
+  // Signatures, initials, text blocks and letterheads, kept on this computer by the
+  // server (outside the browser), so clearing site data doesn't lose them.
+  let ASSETS = [], libKind = 'signature';
+  async function loadAssets() { try { ASSETS = await (await fetch('/api/assets')).json(); } catch { ASSETS = []; } }
+  async function migrateLocal() {
+    // Signatures saved by older versions lived in this browser only: move them to the computer.
+    let old = []; try { old = JSON.parse(localStorage.getItem('pica.signatures')) || []; } catch {}
+    if (!old.length) return;
+    let moved = 0;
+    for (const url of [...old].reverse()) { try { await api('/api/assets', { kind: 'signature', name: 'Signature', image: url }); moved++; } catch {} }
+    if (moved === old.length) { try { localStorage.removeItem('pica.signatures'); } catch {} }
   }
-  // Saved signatures live in this browser only (localStorage), up to 8.
-  const SIGKEY = 'pica.signatures';
-  function sigList() { try { return JSON.parse(localStorage.getItem(SIGKEY)) || []; } catch { return []; } }
-  function sigStore(list) {
-    try { localStorage.setItem(SIGKEY, JSON.stringify(list.slice(0, 8))); return true; }
-    catch { toast('Could not save the signature: browser storage is full.'); return false; }
+  async function openSign(kind) {
+    await loadAssets();
+    setLibKind(typeof kind === 'string' ? kind : 'signature');
+    $('#signDlg').showModal();
   }
+  function setLibKind(k) {
+    libKind = k;
+    document.querySelectorAll('.libtabs [data-lk]').forEach((b) => { const on = b.dataset.lk === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+    const pad = k === 'signature' || k === 'initials';
+    $('#padPane').hidden = !pad; $('#textPane').hidden = k !== 'text'; $('#lhPane').hidden = k !== 'letterhead';
+    $('#signTitle').textContent = { signature: 'Your signature', initials: 'Your initials', text: 'Text block', letterhead: 'Letterhead' }[k];
+    if (pad) { sizeCanvas(); setSigMode('draw'); clearSig(); $('#sigText').placeholder = k === 'initials' ? 'Your initials' : 'Your name'; }
+    drawSaved();
+  }
+  document.querySelectorAll('.libtabs [data-lk]').forEach((b) => (b.onclick = () => setLibKind(b.dataset.lk)));
+  document.querySelectorAll('#signDlg [data-close]').forEach((b) => (b.onclick = () => $('#signDlg').close()));
   function drawSaved() {
-    const box = $('#sigSaved'), list = sigList();
+    const box = $('#sigSaved'), list = ASSETS.filter((a) => a.kind === libKind);
     box.hidden = !list.length;
-    box.innerHTML = !list.length ? '' : `<p class="meta">Saved. Click one to place it.</p><div class="sgrid">${list.map((u, i) =>
-      `<div class="sg"><button class="sgb" data-i="${i}" title="Place this signature"><img src="${u}" alt="Saved signature ${i + 1}"></button>` +
-      `<button class="sgx" data-x="${i}" title="Delete" aria-label="Delete saved signature ${i + 1}"><svg class="i"><use href="#i-x"/></svg></button></div>`).join('')}</div>`;
+    const verb = libKind === 'letterhead' ? 'add it to the PDF' : 'place it';
+    box.innerHTML = !list.length ? '' : `<p class="meta">Saved on this computer. Click one to ${verb}.</p><div class="sgrid">${list.map((a) =>
+      `<div class="sg"><button class="sgb${a.lines ? ' wide' : ''}" data-id="${a.id}" title="${esc(a.name)}">${a.img ? `<img src="${a.img}" alt="${esc(a.name)}">` : ''}` +
+      `${a.lines ? `<span>${a.lines.slice(0, 3).map(esc).join('<br>')}</span>` : ''}</button>` +
+      `<button class="sgx" data-x="${a.id}" title="Delete" aria-label="Delete ${esc(a.name)}"><svg class="i"><use href="#i-x"/></svg></button></div>`).join('')}</div>`;
   }
-  $('#sigSaved').addEventListener('click', (e) => {
+  $('#sigSaved').addEventListener('click', async (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    const list = sigList();
-    if (b.dataset.x != null) { list.splice(+b.dataset.x, 1); sigStore(list); drawSaved(); return; }
-    const url = list[+b.dataset.i]; if (!url) return;
-    $('#signDlg').close(); startPlace('sign', url);
+    if (b.dataset.x) {
+      const a = ASSETS.find((x) => x.id === b.dataset.x);
+      if (!await ask(`Delete ${a ? a.name : 'this item'}?`, 'It is removed from this computer.', 'Delete')) return;
+      try { ASSETS = await api('/api/assets/delete', { id: b.dataset.x }); } catch (er) { toast(er.message); }
+      drawSaved(); return;
+    }
+    const a = ASSETS.find((x) => x.id === b.dataset.id);
+    if (a) useAsset(a);
   });
+  const toDataUrl = async (src) => { const blob = await (await fetch(src)).blob(); return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); }); };
+  async function useAsset(a) {
+    if (!doc) return toast('Open a PDF first.');
+    if (a.kind === 'letterhead') return applyLetterhead(a);
+    $('#signDlg').close();
+    if (a.kind === 'text') return startPlace('text', null, { lines: a.lines, bold_first: a.bold_first !== false });
+    startPlace(a.kind === 'initials' ? 'initials' : 'sign', await toDataUrl(a.img));
+  }
+  function readLines(el) { const l = el.value.split('\n').map((x) => x.trimEnd()); while (l.length && !l[l.length - 1].trim()) l.pop(); return l; }
+  $('#tbOk').onclick = async () => {
+    if (!doc) return toast('Open a PDF first.');
+    const lines = readLines($('#tbLines'));
+    if (!lines.some((l) => l.trim())) return toast('Type the text first.');
+    const item = { kind: 'text', name: lines.find((l) => l.trim()).slice(0, 40), lines, bold_first: $('#tbBold').checked };
+    if ($('#tbKeep').checked) { try { ASSETS = await api('/api/assets', item); } catch (e) { toast(e.message); } }
+    $('#signDlg').close();
+    startPlace('text', null, { lines, bold_first: item.bold_first });
+  };
+  let lhLogo = null;
+  $('#lhLogo').onchange = (e) => {
+    const f = e.target.files[0]; if (!f) { lhLogo = null; $('#lhPrev').innerHTML = ''; return; }
+    const r = new FileReader(); r.onload = () => { lhLogo = r.result; $('#lhPrev').innerHTML = `<img src="${lhLogo}" alt="Logo preview">`; }; r.readAsDataURL(f);
+  };
+  $('#lhOk').onclick = async () => {
+    const lines = readLines($('#lhLines')).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length && !lhLogo) return toast('Add a logo or some lines first.');
+    const item = { kind: 'letterhead', name: lines[0] || 'Letterhead', lines, align: $('#lhAlign').value, pages: $('#lhPages').value, rule: $('#lhRule').checked };
+    if ($('#lhKeep').checked) { try { ASSETS = await api('/api/assets', { ...item, image: lhLogo || '' }); } catch (e) { return toast(e.message); } }
+    applyLetterhead({ ...item, img: lhLogo });
+  };
+  async function applyLetterhead(a) {
+    if (!doc) return toast('Open a PDF first.');
+    $('#signDlg').close();
+    busy(true);
+    try {
+      const files = a.img ? [{ name: 'logo.png', b64: (a.img.startsWith('data:') ? a.img : await toDataUrl(a.img)).split(',')[1] }] : [];
+      const j = await callTool('letterhead', { lines: a.lines || [], align: a.align || 'left', pages: a.pages || 'first', rule: !!a.rule, size: a.size || 11 }, files);
+      docChanged(j, 'letterhead'); toast(j.note);
+    } catch (e) { toast(e.message); }
+    busy(false);
+  }
   function setSigMode(m) {
     sigMode = m;
     document.querySelectorAll('.sigtabs [data-st]').forEach((b) => b.classList.toggle('on', b.dataset.st === m));
@@ -1505,9 +1862,414 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     out.getContext('2d').drawImage(cv, x0 - pad, y0 - pad, w, h, 0, 0, w, h);
     $('#signDlg').close();
     const url = out.toDataURL('image/png');
-    if ($('#sigKeep').checked) { const list = sigList().filter((x) => x !== url); list.unshift(url); sigStore(list); }
-    startPlace('sign', url);
+    const kind = libKind === 'initials' ? 'initials' : 'signature';
+    if ($('#sigKeep').checked) {
+      api('/api/assets', { kind, name: kind === 'initials' ? 'Initials' : 'Signature', image: url }).then((l) => (ASSETS = l)).catch((e) => toast(e.message));
+    }
+    startPlace(kind === 'initials' ? 'initials' : 'sign', url);
   };
+
+  // ------------------------------------------------------------ quick-access modes: add text, markup, form fields
+  const MLABEL = { highlight: 'highlight', underline: 'underline', strike: 'strike-out', note: 'note', ink: 'drawing',
+                   rect: 'box', ellipse: 'circle', arrow: 'arrow' };
+  const MHINT = { highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.',
+                  strike: 'Drag across text to strike it out.', note: 'Click where the note goes.', ink: 'Draw with the mouse or a pen.',
+                  rect: 'Drag to draw a box.', ellipse: 'Drag to draw a circle.', arrow: 'Drag from the start to where it points.' };
+  S.mode = null; S.mtool = 'highlight'; S.mcolor = '#ffd400';
+  function setMode(m) {
+    if (m && !doc) return toast('Open a PDF first.');
+    if (m && S.view !== 'edit') setView('edit');
+    if (S.mode === m) m = null;
+    S.mode = m;
+    closeEditor(); closeFieldEd(); if (m && S.place) endPlace();
+    [['add', '#addTextBtn'], ['markup', '#markBtn'], ['fields', '#fieldsBtn']].forEach(([k, sel]) => {
+      $(sel).classList.toggle('on', m === k); $(sel).setAttribute('aria-pressed', String(m === k));
+    });
+    document.body.classList.toggle('adding', m === 'add');
+    document.body.dataset.mode = m || '';
+    $('#modebar').hidden = !m;
+    $('#mbAdd').hidden = m !== 'add'; $('#mbMark').hidden = m !== 'markup'; $('#mbFields').hidden = m !== 'fields';
+    $('#mbMarkHint').textContent = MHINT[S.mtool];
+    drawLive();
+  }
+  $('#addTextBtn').onclick = () => setMode('add');
+  $('#markBtn').onclick = () => setMode('markup');
+  $('#fieldsBtn').onclick = () => setMode('fields');
+  $('#mbDone').onclick = () => setMode(null);
+  $('#signBtn').onclick = () => { if (!doc) return toast('Open a PDF first.'); openSign(); };
+  $('#printBtn').onclick = () => printDoc();
+  document.querySelectorAll('#mbMark [data-mt]').forEach((b) => (b.onclick = () => {
+    S.mtool = b.dataset.mt;
+    document.querySelectorAll('#mbMark [data-mt]').forEach((x) => x.classList.toggle('on', x === b));
+    if (S.mtool === 'ink' || S.mtool === 'rect' || S.mtool === 'ellipse' || S.mtool === 'arrow') { if (S.mcolor === '#ffd400') pickColor('#e3000f'); }
+    $('#mbMarkHint').textContent = MHINT[S.mtool];
+  }));
+  function pickColor(c) { S.mcolor = c; document.querySelectorAll('#mbMark .sw').forEach((x) => x.classList.toggle('on', x.dataset.c === c)); }
+  document.querySelectorAll('#mbMark .sw').forEach((b) => (b.onclick = () => pickColor(b.dataset.c)));
+
+  // Form fields, markup and the drawing layer are redrawn whenever the pages are.
+  function drawLive() { if (!doc) return; drawFields(); drawAnnots(); drawLayers(); }
+  window.drawLive = drawLive;
+  const pctBox = (el, r, p) => Object.assign(el.style, { left: `${r[0] / p.w * 100}%`, top: `${r[1] / p.h * 100}%`, width: `${(r[2] - r[0]) / p.w * 100}%`, height: `${(r[3] - r[1]) / p.h * 100}%` });
+  const isOn = (f) => !!f.value && f.value !== 'Off';
+  const TYPE_NAME = { text: 'text', checkbox: 'tick box', radio: 'choice', combo: 'dropdown', list: 'list' };
+  function drawFields() {
+    document.querySelectorAll('.fld-box').forEach((b) => b.remove());
+    const making = S.mode === 'fields';
+    for (const f of doc.fields || []) {
+      if (!TYPE_NAME[f.type]) continue;
+      const el = document.querySelector(`.page[data-page="${f.page}"]`); if (!el) continue;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = `fld-box ${f.type}${making ? ' making' : ''}`;
+      pctBox(b, f.rect, doc.pages[f.page]);
+      b.title = making ? `${f.name}: click to rename` : f.readonly ? `${f.name} (read-only)` : `${f.name}: click to ${f.type === 'checkbox' || f.type === 'radio' ? (isOn(f) ? 'untick' : 'tick') : 'fill in'}`;
+      b.setAttribute('aria-label', b.title);
+      if (making) b.innerHTML = `<span class="ftag">${esc(f.name)}</span>`;
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (making) return openFieldEd(f, b, 'edit');
+        if (f.readonly) return toast('That field is read-only.');
+        if (f.type === 'checkbox' || f.type === 'radio') fillField(f, !isOn(f)); else openFieldEd(f, b, 'fill');
+      });
+      el.appendChild(b);
+    }
+  }
+  function drawAnnots() {
+    document.querySelectorAll('.annot-box').forEach((b) => b.remove());
+    if (S.mode !== 'markup') return;
+    for (const a of doc.annots || []) {
+      const el = document.querySelector(`.page[data-page="${a.page}"]`); if (!el) continue;
+      const d = document.createElement('div'); d.className = 'annot-box';
+      pctBox(d, a.rect, doc.pages[a.page]);
+      d.innerHTML = `<button type="button" title="Remove this ${esc(a.type.toLowerCase())}" aria-label="Remove this ${esc(a.type.toLowerCase())}"><svg class="i"><use href="#i-x"/></svg></button>`;
+      d.querySelector('button').addEventListener('click', (ev) => { ev.stopPropagation(); docOp('annot_delete', { page: a.page, xref: a.xref }, 'markup removal'); });
+      el.appendChild(d);
+    }
+  }
+  function drawLayers() {
+    document.querySelectorAll('.mode-layer').forEach((l) => l.remove());
+    if (S.mode !== 'markup' && S.mode !== 'fields') return;
+    document.querySelectorAll('.page').forEach((el) => {
+      const layer = document.createElement('div'); layer.className = 'mode-layer';
+      layer.addEventListener('pointerdown', (e) => modeDown(e, el, layer));
+      el.appendChild(layer);
+    });
+  }
+  async function docOp(tool, params, label, quiet) {
+    busy(true);
+    try { const j = await callTool(tool, params, []); docChanged(j, label); if (!quiet) toast(j.note); }
+    catch (e) { toast(e.message); drawLayers(); }
+    busy(false);
+  }
+  function modeDown(e, pageEl, layer) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const r = layer.getBoundingClientRect(), page = +pageEl.dataset.page, k = doc.pages[page].w / r.width;
+    const x0 = e.clientX - r.left, y0 = e.clientY - r.top;
+    const tool = S.mode === 'fields' ? 'field' : S.mtool;
+    if (tool === 'note') return addNote(page, [x0 * k, y0 * k]);
+    try { layer.setPointerCapture(e.pointerId); } catch {}
+    if (tool === 'ink') {
+      const pts = [[x0, y0]];
+      layer.innerHTML = `<svg><polyline fill="none" stroke="${S.mcolor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const pl = layer.querySelector('polyline');
+      layer.onpointermove = (ev) => { pts.push([ev.clientX - r.left, ev.clientY - r.top]); pl.setAttribute('points', pts.map((q) => q.join(',')).join(' ')); };
+      layer.onpointerup = () => {
+        layer.onpointermove = layer.onpointerup = null;
+        if (pts.length < 3) { layer.innerHTML = ''; return; }
+        docOp('annotate', { page, kind: 'ink', strokes: [pts.map(([x, y]) => [x * k, y * k])], color: S.mcolor, width: 2 }, MLABEL.ink, true);
+      };
+      return;
+    }
+    const svg = tool === 'arrow';
+    const box = document.createElement('div'); box.className = 'mbox';
+    if (svg) layer.innerHTML = `<svg><line stroke="#e3000f" stroke-width="1.5" stroke-dasharray="4 3" x1="${x0}" y1="${y0}" x2="${x0}" y2="${y0}"/></svg>`;
+    else layer.appendChild(box);
+    const draw = (x1, y1) => {
+      if (svg) { const l = layer.querySelector('line'); l.setAttribute('x2', x1); l.setAttribute('y2', y1); return; }
+      Object.assign(box.style, { left: Math.min(x0, x1) + 'px', top: Math.min(y0, y1) + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px' });
+    };
+    draw(x0, y0);
+    layer.onpointermove = (ev) => draw(ev.clientX - r.left, ev.clientY - r.top);
+    layer.onpointerup = (ev) => {
+      layer.onpointermove = layer.onpointerup = null;
+      const x1 = ev.clientX - r.left, y1 = ev.clientY - r.top;
+      let [a, b, c, d] = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+      const tiny = c - a < 5 && d - b < 5;
+      if (tiny && tool === 'field' && $('#ftType').value === 'checkbox') [c, d] = [a + 12 / k, b + 12 / k];
+      else if (tiny) {
+        layer.innerHTML = '';
+        return toast(tool === 'field' ? 'Drag to draw the field.' : MHINT[tool]);
+      }
+      if (tool === 'field') return docOp('add_field', { page, kind: $('#ftType').value, rect: [a * k, b * k, c * k, d * k] }, 'new field');
+      const rect = svg ? [x0 * k, y0 * k, x1 * k, y1 * k] : [a * k, b * k, c * k, d * k];
+      docOp('annotate', { page, kind: tool, rect, color: S.mcolor, width: 2 }, MLABEL[tool], true);
+    };
+  }
+  function addNote(page, point) {
+    const d = $('#noteDlg'), t = $('#noteText');
+    t.value = '';
+    $('#noteYes').onclick = () => { const text = t.value.trim(); d.close(); if (text) docOp('annotate', { page, kind: 'note', point, text, color: S.mcolor }, MLABEL.note, true); };
+    $('#noteNo').onclick = () => d.close();
+    d.showModal(); t.focus();
+  }
+  $('#ftDetect').onclick = async () => {
+    busy(true);
+    try {
+      const j = await callTool('detect_fields', {}, []);
+      if (j.replaced) { docChanged(j, 'found fields'); toast(j.note); } else toast(j.info ? j.info.rows[1][0] : 'No blanks found.');
+    } catch (e) { toast(e.message); }
+    busy(false);
+  };
+
+  // Fill a field, or (in Form fields) rename it, change its choices or delete it.
+  let feField = null, feHow = null;
+  async function fillField(f, value) {
+    busy(true);
+    try { const j = await callTool('fill', { values: [{ page: f.page, xref: f.xref, value }] }, []); docChanged(j, 'form fill'); }
+    catch (e) { toast(e.message); }
+    busy(false);
+  }
+  function openFieldEd(f, anchor, how) {
+    closeEditor();
+    feField = f; feHow = how;
+    const body = $('#feBody');
+    $('#feTitle').textContent = how === 'edit' ? `Form field · ${TYPE_NAME[f.type]}` : (f.label || f.name || 'Field');
+    if (how === 'edit') {
+      body.innerHTML = `<label class="fl" for="feName">Name</label><input id="feName" class="inp" value="${esc(f.name)}" autocomplete="off">` +
+        (f.type === 'combo' || f.type === 'list' ? `<label class="fl" for="feOpts">Choices, one per line</label><textarea id="feOpts" class="inp" rows="4">${esc(f.options.join('\n'))}</textarea>` : '');
+    } else if (f.type === 'combo' || f.type === 'list') {
+      body.innerHTML = `<select id="feVal" class="inp">${f.options.map((o) => `<option${o === f.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    } else if (f.multiline) {
+      body.innerHTML = `<textarea id="feVal" class="inp" rows="4">${esc(f.value)}</textarea>`;
+    } else {
+      body.innerHTML = `<input id="feVal" class="inp" value="${esc(f.value)}" spellcheck="false" autocomplete="off">`;
+    }
+    $('#feDel').hidden = how !== 'edit';
+    $('#feOk').textContent = how === 'edit' ? 'Save' : 'Apply';
+    const ed = $('#fieldEd');
+    ed.classList.add('open');
+    const r = anchor.getBoundingClientRect(), w = ed.offsetWidth, h = ed.offsetHeight;
+    let top = r.bottom + 10;
+    if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 10);
+    ed.style.left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8) + 'px';
+    ed.style.top = top + 'px';
+    const first = body.querySelector('input, select, textarea'); first.focus(); if (first.select) first.select();
+  }
+  function closeFieldEd() { $('#fieldEd').classList.remove('open'); feField = null; }
+  $('#feCancel').onclick = closeFieldEd;
+  $('#feOk').onclick = () => {
+    const f = feField; if (!f) return;
+    if (feHow === 'fill') { const v = $('#feVal').value; closeFieldEd(); if (v !== f.value) fillField(f, v); return; }
+    const params = { page: f.page, xref: f.xref, name: $('#feName').value.trim() || f.name };
+    if ($('#feOpts')) params.options = $('#feOpts').value;
+    closeFieldEd(); docOp('field_edit', params, 'field change');
+  };
+  $('#feDel').onclick = () => { const f = feField; closeFieldEd(); docOp('field_delete', { page: f.page, xref: f.xref }, 'field removal'); };
+  $('#fieldEd').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); $('#feOk').click(); }
+    if (e.key === 'Escape') { e.stopPropagation(); closeFieldEd(); }
+  });
+  document.addEventListener('mousedown', (e) => { if (feField && !e.target.closest('#fieldEd') && !e.target.closest('.fld-box')) closeFieldEd(); });
+
+  // Add text: click an empty spot; the nearest line on that page lends its font, size and colour.
+  $('#pages').addEventListener('click', (e) => {
+    if (S.mode !== 'add' || !doc || e.target.closest('.span, .fld-box')) return;
+    const pageEl = e.target.closest('.page'); if (!pageEl) return;
+    const n = +pageEl.dataset.page, p = doc.pages[n], r = pageEl.getBoundingClientRect(), k = p.w / r.width;
+    const x = (e.clientX - r.left) * k, ym = (e.clientY - r.top) * k;
+    let like = null, best = Infinity;
+    for (const sp of doc.spans) {
+      if (sp.page !== n) continue;
+      const [a, b, c, d] = sp.bbox;
+      // a line on the same row wins over one just above or below
+      const dx = Math.max(a - x, 0, x - c), dy = Math.max(b - ym, 0, ym - d), dist = dx * dx + dy * dy * 30;
+      if (dist < best) { best = dist; like = sp; }
+    }
+    const size = like ? like.size : 11;
+    const s = { id: 'a' + Date.now().toString(36), add: true, page: n, x, y: ym + size * 0.35, like: like ? like.id : null, text: '',
+                editable: true, ocr: false, align: 'left', font: like ? like.font : 'Helvetica', size, flags: like ? like.flags : 0, color: like ? like.color : 0 };
+    const m = document.createElement('button');
+    m.className = 'span added pending';
+    pctBox(m, [x, ym - size * 0.6, x + size * 3, ym + size * 0.6], p);
+    pageEl.appendChild(m);
+    openEditor(s, m);
+  });
+
+  function printDoc() {
+    if (!doc) return toast('Open a PDF first.');
+    let f = $('#printFrame');
+    if (!f) { f = document.createElement('iframe'); f.id = 'printFrame'; f.title = 'Print'; Object.assign(f.style, { position: 'fixed', width: '0', height: '0', border: '0', right: '0', bottom: '0' }); document.body.appendChild(f); }
+    const src = `/api/download?id=${doc.id}&inline=1&v=${Date.now()}`;
+    f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch { window.open(src, '_blank'); } };
+    f.src = src;
+  }
+
+  // ------------------------------------------------------------ files: switch, save, delete
+  // Every file opened this session stays open on the server; DS keeps each one's
+  // client-side state (undo stack, unsaved flag, zoom, scroll, pending page changes)
+  // while another file is showing. "Save" also keeps a file across restarts.
+  const DS = {};
+  let LIB = { files: [], folder: '' };
+  function stashDoc() {
+    if (!doc) return;
+    DS[doc.id] = { actions: S.actions, redo: S.redo, dirty: S.dirty, zoom: S.zoom, scroll: S.scroll,
+                   pages: pagesPending() ? S.pages : null, sel: new Set(S.sel) };
+  }
+  const isDirty = (id) => (doc && doc.id === id ? S.dirty : !!(DS[id] && DS[id].dirty));
+  let libTimer = null, libSeq = 0;
+  function refreshLib() {
+    clearTimeout(libTimer);
+    libTimer = setTimeout(async () => {
+      const seq = ++libSeq;  // a list that arrives after a newer one (e.g. a delete's reply) is dropped
+      try { const j = await (await fetch('/api/library')).json(); if (seq === libSeq) setLib(j); } catch {}
+    }, 120);
+  }
+  function setLib(j) { libSeq++; LIB = j; renderLib(); }
+  function fileMeta(f) {
+    const bits = [];
+    if (f.pages != null) bits.push(`${f.pages} page${f.pages === 1 ? '' : 's'}`);
+    if (f.size) bits.push(fmtSize(f.size));
+    return bits;
+  }
+  function fileStatus(f) {
+    if (f.saved && f.stale) return '<span class="stale">Saved · newer changes not saved</span>';
+    if (f.saved) return f.open ? 'Saved' : 'Saved · not open';
+    return 'This session only';
+  }
+  function renderLib() {
+    const files = LIB.files || [];
+    $('#filesCount').textContent = files.length || ''; fitTitle();
+    const saved = files.filter((f) => f.saved).length;
+    $('#fpSub').textContent = files.length ? `${files.length} file${files.length === 1 ? '' : 's'}${saved ? ` · ${saved} saved` : ''}` : '';
+    $('#fpFolder').textContent = LIB.folder ? 'Saved files: ' + LIB.folder : '';
+    $('#fpFolder').title = LIB.folder || '';
+    $('#fpClear').hidden = !files.length;
+    const ul = $('#fpList');
+    if (!files.length) {
+      ul.innerHTML = '<li class="es"><h3>No files yet</h3><p>Every PDF you open shows up here. Switch between them, save the ones to keep, and delete the rest.</p><button class="btn primary" data-open>Open a PDF</button></li>';
+    } else {
+      ul.innerHTML = files.map((f) => {
+        const cur = doc && doc.id === f.id;
+        const save = !f.saved || f.stale
+          ? `<button class="ib" data-save title="Keep this file, with its edits, after Pica restarts">${f.stale ? 'Save changes' : 'Save'}</button>` : '';
+        return `<li class="frow${cur ? ' cur' : ''}" data-id="${f.id}">
+          <button class="fmain" data-switch ${cur ? 'aria-current="true"' : ''} title="${cur ? 'Showing now' : 'Switch to this file'}">
+            <span class="fname"><span>${esc(f.name)}</span></span>
+            <span class="meta">${[...fileMeta(f), fileStatus(f)].join(' · ')}</span></button>
+          ${save}<button class="ib sq" data-del title="${f.saved ? 'Delete' : 'Close and remove'}" aria-label="Delete ${esc(f.name)}"><svg class="i"><use href="#i-trash"/></svg></button></li>`;
+      }).join('');
+    }
+    // the empty screen lists the files too, so a restart lands next to them
+    const dl = $('#dlib');
+    dl.hidden = !files.length;
+    dl.querySelector('ul').innerHTML = files.map((f) => `<li><button data-id="${f.id}" title="Open ${esc(f.name)}"><b>${esc(f.name)}</b><span class="meta">${[...fileMeta(f), f.saved ? 'Saved' : 'This session only'].join(' · ')}</span></button></li>`).join('');
+  }
+  function filesPanel(open) {
+    const p = $('#filesPanel');
+    if (open == null) open = p.hidden;
+    p.hidden = !open;
+    $('#filesBtn').setAttribute('aria-expanded', String(open));
+    if (open) { renderLib(); refreshLib(); }
+  }
+  $('#filesBtn').onclick = () => filesPanel();
+  document.addEventListener('mousedown', (e) => {
+    if (!$('#filesPanel').hidden && !e.target.closest('#filesWrap') && !e.target.closest('dialog')) filesPanel(false);
+  });
+
+  function ask(title, msg, yes) {
+    return new Promise((res) => {
+      const d = $('#askDlg');
+      $('#askTitle').textContent = title; $('#askMsg').textContent = msg; $('#askYes').textContent = yes;
+      let ok = false;
+      $('#askYes').onclick = () => { ok = true; d.close(); };
+      $('#askNo').onclick = () => d.close();
+      d.onclose = () => res(ok);
+      d.showModal(); $('#askNo').focus();
+    });
+  }
+
+  async function switchTo(id) {
+    if (doc && doc.id === id) return filesPanel(false);
+    const f = (LIB.files || []).find((x) => x.id === id);
+    busy(true);
+    $('#busy').textContent = f && !f.open ? `Opening ${f.name}…` : 'Switching…';
+    try {
+      const r = await fetch('/api/doc?id=' + encodeURIComponent(id));
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      filesPanel(false);
+      loadDoc(j);
+    } catch (e) { toast(e.message); refreshLib(); }
+    busy(false);
+  }
+  async function saveFileToLib(id) {
+    busy(true);
+    try {
+      setLib(await api('/api/library/save', { id }));
+      if (doc && doc.id === id) S.dirty = false; else if (DS[id]) DS[id].dirty = false;
+      toast('Saved. It stays in Files after Pica restarts.');
+    } catch (e) { toast(e.message); }
+    busy(false);
+  }
+  function showEmpty() {
+    if (S.mode) setMode(null);
+    closeEditor(); if (S.place) endPlace();
+    doc = null; edits = {}; S.lastEdits = {}; S.actions = []; S.redo = []; S.dirty = false;
+    S.pages = null; S.sel.clear(); S.result = null; S.scroll = 0;
+    $('#fileName').textContent = ''; $('#fileSize').textContent = '';
+    $('#pages').innerHTML = ''; $('#warning').hidden = true; $('#drop').hidden = false;
+    $('#findCount').textContent = ''; $('#pageInd').textContent = '';
+    $('#download').disabled = true;
+    document.body.classList.add('nodoc'); fitTitle();
+    if (S.view === 'pages') renderThumbs();
+    renderToolList(); if (S.view === 'tools') renderToolPanel();
+    syncUndo(); syncPageBar();
+  }
+  async function deleteFile(id) {
+    const f = (LIB.files || []).find((x) => x.id === id); if (!f) return;
+    const lose = isDirty(id) || f.stale;
+    if (f.saved) {
+      if (!await ask(`Delete ${f.name}?`, 'Its saved copy and edits are removed from this computer. This can’t be undone.', 'Delete')) return;
+    } else if (lose) {
+      if (!await ask(`Close ${f.name}?`, 'Its changes have not been downloaded or saved, so they will be lost.', 'Discard changes')) return;
+    }
+    busy(true);
+    try {
+      setLib(await api('/api/library/delete', { ids: [id] }));
+      delete DS[id];
+      if (doc && doc.id === id) showEmpty();
+      toast(f.saved ? `Deleted ${f.name}.` : `Closed ${f.name}.`);
+    } catch (e) { toast(e.message); }
+    busy(false);
+  }
+  async function clearAll() {
+    const files = LIB.files || []; if (!files.length) return;
+    const saved = files.filter((f) => f.saved).length;
+    const lose = files.filter((f) => !f.saved && isDirty(f.id)).length;
+    const bits = [];
+    if (saved) bits.push(`${saved} saved file${saved === 1 ? ' is' : 's are'} deleted from this computer`);
+    if (lose) bits.push(`${lose} unsaved file${lose === 1 ? ' loses its' : 's lose their'} changes`);
+    const msg = bits.length ? bits.join(', and ') + '. This can’t be undone.' : 'Every open file is closed.';
+    if (!await ask(`Clear all ${files.length} file${files.length === 1 ? '' : 's'}?`, msg[0].toUpperCase() + msg.slice(1), 'Clear all')) return;
+    busy(true);
+    try {
+      setLib(await api('/api/library/clear', {}));
+      for (const k of Object.keys(DS)) delete DS[k];
+      if (doc) showEmpty();
+      toast('Cleared.');
+    } catch (e) { toast(e.message); }
+    busy(false);
+  }
+  $('#fpList').addEventListener('click', (e) => {
+    const row = e.target.closest('.frow'); if (!row) return;
+    const id = row.dataset.id;
+    if (e.target.closest('[data-del]')) deleteFile(id);
+    else if (e.target.closest('[data-save]')) saveFileToLib(id);
+    else if (e.target.closest('[data-switch]')) switchTo(id);
+  });
+  $('#fpClear').onclick = clearAll;
+  $('#dlib').addEventListener('click', (e) => { const b = e.target.closest('button[data-id]'); if (b) switchTo(b.dataset.id); });
 
   // ------------------------------------------------------------ theme, shortcuts
   function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('pica.theme', t); } catch {} }
@@ -1519,6 +2281,9 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (e.key === 'Escape' && S.place) { endPlace(); return; }
+    if (e.key === 'Escape' && S.mode && !e.picaClosed && !$('#editor').classList.contains('open') && !$('#fieldEd').classList.contains('open') && !document.querySelector('dialog[open]')) { setMode(null); return; }
+    if (mod && k === 'p') { e.preventDefault(); printDoc(); return; }
+    if (e.key === 'Escape' && !$('#filesPanel').hidden) { filesPanel(false); $('#filesBtn').focus(); return; }
     if (e.altKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['edit', 'pages', 'tools'][+e.key - 1]); return; }
     if (mod && k === 's') { e.preventDefault(); if (!$('#download').disabled) $('#download').click(); return; }
     if (mod && k === 'k') { e.preventDefault(); setView('tools'); $('#toolSearch').focus(); $('#toolSearch').select(); return; }
@@ -1553,8 +2318,32 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   // Every "Open a PDF" button in an empty state.
   document.addEventListener('click', (e) => { if (e.target.closest('[data-open]')) $('#openBtn').click(); });
 
-  loadTools(); syncUndo(); syncPageBar();
-  window.__pdfx = { S, setView, undo, redo, startPlace, runTool, quickTool };
+  // The file name sits in the centre of the page. It may use the whole free gap
+  // between the side groups: when it fits centred it stays centred, otherwise it
+  // slides only as far as it must, and past that it truncates. It never touches
+  // the view tabs or the buttons.
+  function fitTitle() {
+    const h = document.querySelector('header'), t = $('#htitle');
+    const gap = parseFloat(getComputedStyle(h).columnGap) || 16;
+    const hb = h.getBoundingClientRect();
+    const L = document.querySelector('.hl').getBoundingClientRect().right - hb.left + gap;
+    const R = document.querySelector('.hr').getBoundingClientRect().left - hb.left - gap;
+    const room = Math.floor(R - L);
+    t.style.maxWidth = Math.max(0, room) + 'px';
+    t.style.left = '0px';  // measure at full available width, not squeezed by the old position
+    const w = t.offsetWidth, mid = hb.width / 2;
+    t.style.left = Math.min(Math.max(mid, L + w / 2), R - w / 2) + 'px';
+    t.classList.toggle('tight', room < 72);
+  }
+  new ResizeObserver(fitTitle).observe(document.querySelector('header'));
+  new ResizeObserver(fitTitle).observe(document.querySelector('.hr'));
+  new ResizeObserver(fitTitle).observe(document.querySelector('.hl'));
+  addEventListener('load', fitTitle);
+  addEventListener('resize', fitTitle);
+  document.fonts?.ready.then(fitTitle);
+
+  loadTools(); syncUndo(); syncPageBar(); refreshLib(); migrateLocal();
+  window.__pdfx = { S, DS, setView, undo, redo, startPlace, runTool, quickTool, switchTo, refreshLib };
 })();
 </script>
 </body>
