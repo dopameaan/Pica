@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local tool caches and machine-specific settings
+.impeccable/
+.claude/settings.local.json
+
+# Never commit documents opened, edited or tested with Pica
+*.pdf
+*.PDF
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store

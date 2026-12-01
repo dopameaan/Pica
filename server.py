@@ -1,0 +1,1013 @@
+#!/usr/bin/env python3
+"""Pica: local PDF text editor.
+
+Click any line of text in a PDF, retype it, download the result.
+The replacement is drawn in the font the PDF already uses:
+
+  1. the PDF's own font object, written with its original character codes
+     (works even for subset fonts that cannot be re-embedded),
+  2. the same font, if the PDF also embeds a full copy of it,
+  3. the same font installed on this computer (or its metric-identical twin,
+     e.g. Carlito = Calibri, Liberation Serif = Times New Roman),
+  4. the closest standard PDF font, as a last resort.
+
+Every character is checked, so a subset that lacks one glyph only hands that
+one character to the next font in line.
+
+Run:  python server.py        (opens http://localhost:8765)
+Needs: pip install pymupdf
+"""
+import base64
+import json
+import os
+import re
+import sys
+import threading
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+import fitz  # PyMuPDF
+
+import tools
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORT = int(os.environ.get("PORT", "8765"))
+ZOOM = 2.0
+DOCS = {}
+
+DATE_RE = re.compile(
+    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+\d{1,4}"
+    r"|\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b"
+    r"|\b\d{4}[/.\-]\d{1,2}[/.\-]\d{1,2}\b"
+    r"|\b(19|20)\d{2}\b",
+    re.I,
+)
+
+# ----------------------------------------------------------------- font names
+
+
+def strip_subset(name):
+    return re.sub(r"^[A-Z]{6}\+", "", name or "")
+
+
+def norm(name):
+    """Comparable key: 'ABCDEF+TimesNewRomanPS-BoldMT' -> 'timesnewromanbold'."""
+    n = strip_subset(name)
+    n = re.sub(r"PS(?=[-,]|MT$|$)", "", n)
+    n = re.sub(r"MT$", "", n)
+    n = re.sub(r"[^a-z0-9]", "", n.lower())
+    return n.replace("regular", "").replace("oblique", "italic")
+
+
+STANDARD_EXACT = {
+    "helvetica": "helv", "helveticabold": "hebo", "helveticaitalic": "heit",
+    "helveticabolditalic": "hebi", "timesroman": "tiro", "times": "tiro",
+    "timesbold": "tibo", "timesitalic": "tiit", "timesbolditalic": "tibi",
+    "courier": "cour", "courierbold": "cobo", "courieritalic": "coit",
+    "courierbolditalic": "cobi", "symbol": "symb", "zapfdingbats": "zadb",
+}
+STANDARD_LABEL = {
+    "helv": "Helvetica", "hebo": "Helvetica-Bold", "heit": "Helvetica-Oblique",
+    "hebi": "Helvetica-BoldOblique", "tiro": "Times-Roman", "tibo": "Times-Bold",
+    "tiit": "Times-Italic", "tibi": "Times-BoldItalic", "cour": "Courier",
+    "cobo": "Courier-Bold", "coit": "Courier-Oblique", "cobi": "Courier-BoldOblique",
+    "symb": "Symbol", "zadb": "ZapfDingbats",
+}
+
+# ------------------------------------------------------- installed font index
+
+FONT_DIRS = [
+    r"C:\Windows\Fonts",
+    os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Fonts"),
+    "/Library/Fonts", "/System/Library/Fonts", os.path.expanduser("~/Library/Fonts"),
+    "/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts"),
+]
+_SYS = {}
+_SYS_READY = threading.Event()
+
+
+def _index_system_fonts():
+    for root_dir in FONT_DIRS:
+        if not os.path.isdir(root_dir):
+            continue
+        for root, _, files in os.walk(root_dir):
+            for f in files:
+                if not f.lower().endswith((".ttf", ".otf")):
+                    continue
+                path = os.path.join(root, f)
+                try:
+                    name = fitz.Font(fontfile=path).name
+                except Exception:
+                    continue
+                for key in {norm(name), norm(os.path.splitext(f)[0])}:
+                    _SYS.setdefault(key, (path, name))
+    _SYS_READY.set()
+
+
+threading.Thread(target=_index_system_fonts, daemon=True).start()
+
+# Metric-compatible twins: identical widths, so they are a faithful stand-in.
+ALIASES = {
+    "carlito": "calibri", "caladea": "cambria",
+    "liberationsans": "arial", "liberationserif": "timesnewroman",
+    "liberationmono": "couriernew", "arimo": "arial", "tinos": "timesnewroman",
+    "cousine": "couriernew", "helvetica": "arial", "helveticaneue": "arial",
+}
+
+
+def system_font(pdf_name):
+    _SYS_READY.wait(timeout=20)
+    key = norm(pdf_name)
+    if key in _SYS:
+        return _SYS[key], True
+    for a, b in ALIASES.items():
+        if key.startswith(a):
+            alt = b + key[len(a):]
+            if alt in _SYS:
+                return _SYS[alt], False
+    return None, False
+
+# ---------------------------------------------------------------- text spans
+
+
+def extract_spans(doc):
+    per_page, need = [], []
+    for pno, page in enumerate(doc):
+        raw = page.get_text("rawdict")
+        page_spans = []
+        for b in raw["blocks"]:
+            if b.get("type") != 0:
+                continue
+            for line in b["lines"]:
+                horizontal = abs(line["dir"][0] - 1) < 1e-3 and abs(line["dir"][1]) < 1e-3
+                for s in line["spans"]:
+                    chars = s["chars"]
+                    text = "".join(c["c"] for c in chars)
+                    if not text.strip():
+                        continue
+                    ink = [c for c in chars if not c["c"].isspace()]
+                    f, l = ink[0]["bbox"], ink[-1]["bbox"]
+                    fw, lw = f[2] - f[0], l[2] - l[0]
+                    oy, size = s["origin"][1], s["size"]
+                    page_spans.append({
+                        "page": pno,
+                        "text": text,
+                        "font": s["font"],
+                        "size": round(size, 2),
+                        "flags": s["flags"],
+                        "color": s["color"],
+                        "bbox": [round(v, 2) for v in s["bbox"]],
+                        "origin": [round(v, 2) for v in s["origin"]],
+                        # A thin band through the glyph centres of this span only,
+                        # so redaction cannot catch neighbours or other lines.
+                        "redact": [f[0] + fw * 0.3, oy - size * 0.6, l[2] - lw * 0.3, oy - size * 0.1],
+                        "editable": horizontal and page.rotation == 0,
+                        "date": bool(DATE_RE.search(text)),
+                    })
+        kind = page_kind(page, page_spans)
+        if kind != "text":
+            page_spans = []
+            if kind in ("outline", "scan", "garbled"):
+                need.append((pno, kind))
+        per_page.append(page_spans)
+    if need:
+        # Pages without real text are read together (in parallel, cached by content).
+        try:
+            import ocr
+            got = ocr.spans_for_pages([(doc[pno], kind != "scan") for pno, kind in need])
+        except Exception as ex:  # OCR is Windows-only; say why instead of failing
+            print(f"OCR failed: {ex}", flush=True)
+            got = [[] for _ in need]
+        for (pno, _), page_spans in zip(need, got):
+            for sp in page_spans:
+                sp["date"] = bool(DATE_RE.search(sp["text"]))
+            per_page[pno] = page_spans
+    spans = []
+    for pno, page_spans in enumerate(per_page):
+        page = doc[pno]
+        # Spans sharing a right edge with others (and sitting right of centre)
+        # are right-aligned: keep their right edge when the text changes width.
+        mid = page.rect.width / 2
+        for sp in page_spans:
+            peers = [o for o in page_spans if o is not sp
+                     and abs(o["bbox"][2] - sp["bbox"][2]) < 1.5
+                     and abs(o["bbox"][0] - sp["bbox"][0]) > 1.5]
+            sp["align"] = "right" if (peers and sp["bbox"][0] > mid) else "left"
+        spans.extend(page_spans)
+    for i, sp in enumerate(spans):
+        sp["id"] = i
+    return spans
+
+
+def page_kind(page, text_spans):
+    """text | garbled (text layer is junk) | outline (text drawn as shapes) | scan | empty"""
+    if text_spans:
+        chars = "".join(s["text"] for s in text_spans)
+        bad = sum(1 for c in chars if c == "�" or 0xE000 <= ord(c) <= 0xF8FF)
+        return "garbled" if bad > 0.3 * len(chars) else "text"
+    area = page.rect.width * page.rect.height
+    if any(r.width * r.height > 0.5 * area
+           for img in page.get_images(full=True) for r in page.get_image_rects(img[0])):
+        return "scan"
+    if sum(1 for d in page.get_drawings() if d.get("fill") is not None) > 30:
+        return "outline"
+    return "empty"
+
+
+def diagnose(doc, spans):
+    """A note for PDFs that are not plain text, shown above the pages."""
+    kinds = {s.get("ocr") for s in spans}
+    if not spans:
+        return ("No text could be found in this PDF. If it is a scan, the text may be too faint "
+                "or too small to read.")
+    if "scan" in kinds:
+        return ("This is a scanned page, so the text was read with OCR and each font was identified by its "
+                "letter shapes. Check the text in each box before you change it; edits are drawn in the "
+                "closest installed font on a patch of the page's background colour.")
+    if "outline" in kinds:
+        return ("The text in this PDF is drawn as shapes, not stored as text, so there are no fonts inside "
+                "it. The text was read with OCR and each font was identified by its letter shapes. "
+                "Check the text in each box before you change it.")
+    return None
+
+
+def font_table(doc, spans=()):
+    ocr_spans = [s for s in spans if s.get("ocr")]
+    if ocr_spans:
+        weight = {}
+        for s in ocr_spans:
+            weight[s["font"]] = weight.get(s["font"], 0) + len(s["text"])
+        return [{"name": name, "type": "identified by shape", "embedded": False, "subset": False,
+                 "installed": name, "installed_exact": True, "ocr": True,
+                 "share": round(100 * w / sum(weight.values()))}
+                for name, w in sorted(weight.items(), key=lambda kv: -kv[1])]
+    seen, out = set(), []
+    for page in doc:
+        for xref, ext, ftype, basefont, *_ in page.get_fonts(full=True):
+            if xref in seen:
+                continue
+            seen.add(xref)
+            name = strip_subset(basefont)
+            match, exact = system_font(name)
+            out.append({
+                "name": name,
+                "type": ftype,
+                "embedded": ext != "n/a",
+                "subset": name != basefont,
+                "installed": match[1] if match else None,
+                "installed_exact": exact,
+            })
+    return out
+
+# --------------------------------------------------------------------- fonts
+
+
+def _flag_style(span):
+    name = span["font"].lower()
+    bold = bool(span["flags"] & 16) or "bold" in name or "black" in name or "heavy" in name
+    italic = bool(span["flags"] & 2) or "italic" in name or "oblique" in name
+    return bold, italic, bool(span["flags"] & 4), bool(span["flags"] & 8)
+
+
+def _nums(s):
+    return [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", s or "")]
+
+
+def _hex_text(h):
+    b = bytes.fromhex(h)
+    return b.decode("utf-16-be", errors="ignore") if len(b) % 2 == 0 else ""
+
+
+def parse_tounicode(cmap):
+    """ToUnicode CMap -> {unicode text: code bytes}."""
+    out = {}
+    for block in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
+        for code, uni in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
+            out.setdefault(_hex_text(uni), bytes.fromhex(code))
+    for block in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
+        for lo, hi, dst in re.findall(
+                r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])", block):
+            n, a, b = len(lo) // 2, int(lo, 16), int(hi, 16)
+            if dst.startswith("["):
+                for i, u in enumerate(re.findall(r"<([0-9A-Fa-f]+)>", dst)):
+                    out.setdefault(_hex_text(u), (a + i).to_bytes(n, "big"))
+            else:
+                base = int(dst[1:-1], 16)
+                for i in range(b - a + 1):
+                    if 0 <= base + i < 0x110000:
+                        out.setdefault(chr(base + i), (a + i).to_bytes(n, "big"))
+    out.pop("", None)
+    return out
+
+
+def _resolve(doc, xref, key):
+    """Value of a dict key, following an indirect reference."""
+    t, v = doc.xref_get_key(xref, key)
+    if t == "xref":
+        ref = int(v.split()[0])
+        return ref, doc.xref_object(ref, compressed=True)
+    return None, v if t != "null" else ""
+
+
+def _encoding_map(doc, xref):
+    """Simple font without ToUnicode: unicode -> code from /Encoding."""
+    import codecs
+    base, diffs = "WinAnsiEncoding", ""
+    t, v = doc.xref_get_key(xref, "Encoding")
+    if t == "name":
+        base = v.lstrip("/")
+    elif t in ("xref", "dict"):
+        obj = doc.xref_object(int(v.split()[0])) if t == "xref" else v
+        m = re.search(r"/BaseEncoding\s*/(\w+)", obj)
+        base = m.group(1) if m else "StandardEncoding"
+        m = re.search(r"/Differences\s*\[(.*?)\]", obj, re.S)
+        diffs = m.group(1) if m else ""
+    codec = {"WinAnsiEncoding": "cp1252", "MacRomanEncoding": "mac_roman"}.get(base, "latin-1")
+    table = {}
+    for code in range(32, 256):
+        try:
+            ch = bytes([code]).decode(codec)
+        except Exception:
+            continue
+        table[code] = ch
+    code = None
+    for tok in re.findall(r"/[^\s/\[\]]+|\d+", diffs):
+        if tok[0] != "/":
+            code = int(tok)
+            continue
+        if code is None:
+            continue
+        u = fitz.glyph_name_to_unicode(tok[1:])
+        if u and u != 0xFFFD:
+            table[code] = chr(u)
+        else:
+            table.pop(code, None)
+        code += 1
+    out = {}
+    for code, ch in table.items():
+        out.setdefault(ch, bytes([code]))
+    return out
+
+
+def _parse_w(arr):
+    """CID /W array -> {cid: width}."""
+    toks = re.findall(r"\[|\]|-?\d+(?:\.\d+)?", arr or "")
+    out, i = {}, 0
+    while i < len(toks):
+        if toks[i] in "[]":
+            i += 1
+            continue
+        first = int(float(toks[i]))
+        if i + 1 < len(toks) and toks[i + 1] == "[":
+            j, cid = i + 2, first
+            while j < len(toks) and toks[j] != "]":
+                out[cid] = float(toks[j])
+                cid += 1
+                j += 1
+            i = j + 1
+        elif i + 2 < len(toks):
+            last, w = int(float(toks[i + 1])), float(toks[i + 2])
+            for cid in range(first, min(last, first + 65535) + 1):
+                out[cid] = w
+            i += 3
+        else:
+            break
+    return out
+
+
+class CodeFont:
+    """The PDF's own font object, written with its original character codes.
+
+    Subset fonts usually have no character map, so they cannot be re-embedded
+    and typed into. Instead the new text goes straight into the page using the
+    font object the PDF already has: its ToUnicode map (or its /Encoding when
+    there is none) gives the codes, its /Widths or /W array the advances.
+    Works for simple fonts (TrueType, Type1, incl. non-embedded standard ones)
+    and for CID fonts with Identity-H encoding (what browsers and most modern
+    generators write).
+    """
+    kind = "embedded"
+    exact = True
+
+    def __init__(self, doc, xref, basefont, embedded=True):
+        sub = doc.xref_get_key(xref, "Subtype")[1]
+        t, v = doc.xref_get_key(xref, "ToUnicode")
+        cmap = parse_tounicode(doc.xref_stream(int(v.split()[0])).decode("latin-1")) if t == "xref" else {}
+        self.cid = sub == "/Type0"
+        if self.cid:
+            if doc.xref_get_key(xref, "Encoding")[1] != "/Identity-H":
+                raise ValueError("only Identity-H CID fonts")
+            if not cmap:
+                raise ValueError("CID font without ToUnicode")
+            t, v = doc.xref_get_key(xref, "DescendantFonts")
+            desc = int(re.findall(r"(\d+) 0 R", v)[0])
+            self.w = _parse_w(_resolve(doc, desc, "W")[1])
+            dw = _nums(doc.xref_get_key(desc, "DW")[1])
+            self.dw = dw[0] if dw else 1000
+            self.map = {u: c for u, c in cmap.items() if len(c) == 2}
+        elif sub in ("/TrueType", "/Type1", "/MMType1"):
+            self.map = cmap or _encoding_map(doc, xref)
+            self.map = {u: c for u, c in self.map.items() if len(c) == 1}
+            widths = _nums(_resolve(doc, xref, "Widths")[1])
+            fc = _nums(doc.xref_get_key(xref, "FirstChar")[1])
+            first = int(fc[0]) if fc else 0
+            self.w = {first + i: w for i, w in enumerate(widths)}
+            self.dw = None
+            if not self.w:  # standard 14 fonts may omit /Widths: take the metrics
+                code = STANDARD_EXACT.get(norm(basefont))
+                if not code:
+                    raise ValueError("no widths")
+                ref = fitz.Font(code)
+                self.w = {c[0]: ref.glyph_advance(ord(u)) * 1000 for u, c in self.map.items()}
+        else:
+            raise ValueError("unsupported font type")
+        if not self.map:
+            raise ValueError("no character map")
+        self.xref = xref
+        name = strip_subset(basefont)
+        how = "subset" if name != basefont else ("embedded" if embedded else "not embedded, the viewer supplies it")
+        self.label = f"{name} (the PDF's own font, {how})"
+        self.longest = max(len(k) for k in self.map)
+
+    def has(self, ch):
+        return ch in self.map
+
+    def encode(self, text):
+        out, i = b"", 0
+        while i < len(text):
+            for n in range(min(self.longest, len(text) - i), 0, -1):
+                if text[i:i + n] in self.map:
+                    out += self.map[text[i:i + n]]
+                    i += n
+                    break
+            else:
+                i += 1
+        return out
+
+    def width(self, text, size):
+        b = self.encode(text)
+        step = 2 if self.cid else 1
+        total = 0
+        for i in range(0, len(b), step):
+            code = int.from_bytes(b[i:i + step], "big")
+            total += self.w.get(code, self.dw if self.dw is not None else 500)
+        return total * size / 1000
+
+
+class FitzFont:
+    def __init__(self, kind, label, exact, font, fontname, buffer=None, file=None):
+        self.kind, self.label, self.exact = kind, label, exact
+        self.font, self.fontname, self.buffer, self.file = font, fontname, buffer, file
+
+    def has(self, ch):
+        if ch == " ":
+            return True
+        if not self.font.has_glyph(ord(ch)):
+            return False
+        if ch.isspace():
+            return True
+        try:  # Word-style subsets keep the cmap entry but empty the outline
+            r = self.font.glyph_bbox(ord(ch))
+            return not (r.is_empty or r.width <= 0)
+        except Exception:
+            return True
+
+    def width(self, text, size):
+        return self.font.text_length(text, fontsize=size)
+
+
+def font_candidates(doc, page, span, cache):
+    """Fonts to draw this span with, best first."""
+    cands = []
+    target = norm(span["font"])
+    same = [f for f in page.get_fonts(full=True) if norm(f[3]) == target and f[2] != "Type3"]
+    # The same font can be embedded more than once (e.g. a subset plus a full copy); all count.
+    for xref, ext, _, basefont, *_ in doc_fonts_named(doc, target, same):
+        key = ("c", xref)
+        if key not in cache:
+            try:
+                cache[key] = CodeFont(doc, xref, basefont, embedded=ext != "n/a")
+            except Exception:
+                cache[key] = None
+        if cache[key]:
+            cands.append(cache[key])
+    for xref, ext, _, basefont, *_ in doc_fonts_named(doc, target, same):
+        key = ("e", xref)
+        if ext == "n/a":
+            continue
+        if key not in cache:
+            cache[key] = None
+            try:
+                _, _, _, buf = doc.extract_font(xref)
+                font = fitz.Font(fontbuffer=buf) if buf else None
+                if font and sum(font.has_glyph(ord(c)) > 0 for c in "0123456789aeE") >= 8:
+                    sub = strip_subset(basefont) != basefont
+                    cache[key] = FitzFont("embedded", f"{strip_subset(basefont)} (embedded in this PDF"
+                                          + (", re-used from its subset)" if sub else ")"),
+                                          True, font, f"E{xref}", buffer=buf)
+            except Exception:
+                pass
+        if cache[key]:
+            cands.append(cache[key])
+
+    # An unembedded standard font (Helvetica, Times...) IS the standard font.
+    std_code = STANDARD_EXACT.get(target)
+    if std_code:
+        key = ("b", std_code)
+        if key not in cache:
+            cache[key] = FitzFont("standard", f"{STANDARD_LABEL[std_code]} (standard PDF font)",
+                                  True, fitz.Font(std_code), std_code)
+        cands.append(cache[key])
+
+    match, exact = system_font(span["font"])
+    if match:
+        path, name = match
+        key = ("s", path)
+        if key not in cache:
+            cache[key] = FitzFont(
+                "installed",
+                f"{name} (installed on this computer" + (")" if exact else ", metric-identical twin)"),
+                exact, fitz.Font(fontfile=path),
+                "S" + re.sub(r"\W", "", os.path.splitext(os.path.basename(path))[0])[:20], file=path)
+        cands.append(cache[key])
+
+    code = STANDARD_EXACT.get(target)
+    exact = code is not None
+    if not code:
+        bold, italic, serif, mono = _flag_style(span)
+        base = "co" if mono else ("ti" if serif else "he")
+        code = {"he": ["helv", "heit", "hebo", "hebi"], "ti": ["tiro", "tiit", "tibo", "tibi"],
+                "co": ["cour", "coit", "cobo", "cobi"]}[base][bold * 2 + italic]
+    key = ("b", code)
+    if key not in cache:
+        cache[key] = FitzFont(
+            "standard",
+            f"{STANDARD_LABEL[code]} (standard PDF font" + (")" if exact else ", closest look-alike)"),
+            exact, fitz.Font(code), code)
+    if cache[key] not in cands:
+        cands.append(cache[key])
+    return cands
+
+
+def doc_fonts_named(doc, target, on_page):
+    """Fonts on this page first, then same-named fonts elsewhere in the file."""
+    seen = {f[0] for f in on_page}
+    out = list(on_page)
+    for page in doc:
+        for f in page.get_fonts(full=True):
+            if f[0] not in seen and norm(f[3]) == target and f[1] != "n/a" and f[2] != "Type3":
+                seen.add(f[0])
+                out.append(f)
+    return out
+
+
+def plan_runs(cands, text, mode):
+    """Split text into runs, each drawn with the first font that has its glyphs."""
+    order = cands if mode == "auto" else ([c for c in cands if c.kind == mode] or cands)
+    runs, missing = [], set()
+    for ch in text:
+        pick = next((c for c in order if c.has(ch)), None)
+        if pick is None:
+            pick = order[-1]
+            missing.add(ch)
+        if runs and runs[-1][0] is pick:
+            runs[-1][1] += ch
+        else:
+            runs.append([pick, ch])
+    return runs, missing
+
+
+def describe(span, cands, text, mode):
+    runs, missing = plan_runs(cands, text, mode)
+    used = []
+    for c, _ in runs:
+        if all(u[0] is not c for u in used):
+            chars = "".join(sorted({ch for cc, t in runs if cc is c for ch in t if not ch.isspace()}))
+            used.append((c, chars))
+    size = span["size"]
+    return {
+        "fonts": [{"label": c.label, "kind": c.kind, "exact": c.exact, "chars": ch} for c, ch in used],
+        "missing": "".join(sorted(missing)),
+        "width_old": round(span["bbox"][2] - span["bbox"][0], 2),
+        "width_new": round(sum(c.width(t, size) for c, t in runs), 2),
+    }
+
+# --------------------------------------------------------------------- build
+
+
+def _font_resource(doc, page, font_xref):
+    """Name under which the page's /Resources/Font reaches font_xref (adds one if needed)."""
+    for xref, _, _, _, refname, *_ in page.get_fonts(full=True):
+        if xref == font_xref and refname:
+            return refname
+    name = f"RE{font_xref}"
+    t, v = doc.xref_get_key(page.xref, "Resources")
+    if t == "xref":
+        holder, prefix = int(v.split()[0]), ""
+    else:
+        holder, prefix = page.xref, "Resources/"
+    t, v = doc.xref_get_key(holder, prefix + "Font")
+    if t == "xref":
+        doc.xref_set_key(int(v.split()[0]), name, f"{font_xref} 0 R")
+    else:
+        doc.xref_set_key(holder, prefix + "Font/" + name, f"{font_xref} 0 R")
+    return name
+
+
+def changed_pages(state):
+    """Pages whose edits differ from the last build (only those need a fresh render)."""
+    old, new = state.get("built", {}), state["edits"]
+    keys = {k for k in set(old) | set(new) if old.get(k) != new.get(k)}
+    return sorted({state["spans"][int(k)]["page"] for k in keys})
+
+
+def build(state):
+    """Re-apply every edit to a fresh copy of the original."""
+    state["changed"] = changed_pages(state)
+    state["built"] = json.loads(json.dumps(state["edits"]))
+    cache = state.setdefault("png", {})
+    for key in [k for k in cache if k[1] in state["changed"] and not k[3]]:
+        del cache[key]
+    doc = fitz.open("pdf", state["orig"])
+    cache = {}
+    by_page = {}
+    for e in state["edits"].values():
+        by_page.setdefault(state["spans"][e["span"]]["page"], []).append(e)
+    for pno, edits in by_page.items():
+        page = doc[pno]
+        ocr_jobs = [(state["spans"][e["span"]], e) for e in edits if state["spans"][e["span"]].get("ocr")]
+        if ocr_jobs:
+            import ocr
+            ocr.apply_edits(doc, page, ocr_jobs)
+        edits = [e for e in edits if not state["spans"][e["span"]].get("ocr")]
+        if not edits:
+            continue
+        jobs = []
+        for e in edits:
+            sp = state["spans"][e["span"]]
+            cands = font_candidates(doc, page, sp, cache)  # before redaction
+            jobs.append((sp, e, plan_runs(cands, e["text"], e.get("font", "auto"))[0]))
+            page.add_redact_annot(fitz.Rect(sp["redact"]), fill=False, cross_out=False)
+        try:
+            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE,
+                                  graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+        except TypeError:
+            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+
+        raw_ops = []
+        to_pdf = ~page.transformation_matrix
+
+        def flush_raw():
+            # Content is read in stream order; writing runs in reading order keeps
+            # "202" + "6" from different fonts together as one word for search/copy.
+            if not raw_ops:
+                return
+            page.wrap_contents()
+            xref = doc.get_new_xref()
+            doc.update_object(xref, "<<>>")
+            doc.update_stream(xref, ("q\n" + "\n".join(raw_ops) + "\nQ").encode("latin-1"))
+            refs = [f"{x} 0 R" for x in page.get_contents()]
+            doc.xref_set_key(page.xref, "Contents", "[" + " ".join(refs + [f"{xref} 0 R"]) + "]")
+            raw_ops.clear()
+
+        for sp, e, runs in jobs:
+            if not e["text"]:
+                continue
+            size = sp["size"]
+            width = sum(c.width(t, size) for c, t in runs)
+            x0, x1 = sp["origin"][0], sp["bbox"][2]
+            align = e.get("align", sp["align"])
+            x = x1 - width if align == "right" else ((x0 + x1 - width) / 2 if align == "center" else x0)
+            y = sp["origin"][1]
+            rgb = sp["color"]
+            color = ((rgb >> 16 & 255) / 255, (rgb >> 8 & 255) / 255, (rgb & 255) / 255)
+            for c, t in runs:
+                if isinstance(c, CodeFont):
+                    res = _font_resource(doc, page, c.xref)
+                    p = fitz.Point(x, y) * to_pdf
+                    raw_ops.append(
+                        f"BT /{res} {size:g} Tf {color[0]:.4f} {color[1]:.4f} {color[2]:.4f} rg "
+                        f"1 0 0 1 {p.x:.3f} {p.y:.3f} Tm <{c.encode(t).hex()}> Tj ET")
+                else:
+                    flush_raw()
+                    if c.buffer:
+                        page.insert_font(fontname=c.fontname, fontbuffer=c.buffer)
+                    elif c.file:
+                        page.insert_font(fontname=c.fontname, fontfile=c.file)
+                    # Word by word: re-embedded fonts often map the space glyph to
+                    # U+00A0, so copied text would carry non-breaking spaces.
+                    wx = x
+                    for word in re.split(r"( +)", t):
+                        if word and not word.isspace():
+                            page.insert_text((wx, y), word, fontname=c.fontname, fontsize=size, color=color)
+                        wx += c.width(word, size)
+                x += c.width(t, size)
+        flush_raw()
+    if state["edits"]:
+        # Installed fonts are embedded whole (~1 MB for Arial); keep only the glyphs used.
+        try:
+            doc.subset_fonts()
+        except Exception:
+            pass
+    data = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    state["edited"] = data
+    if state.get("view"):
+        state["view"].close()
+    state["view"] = fitz.open("pdf", data)
+
+def check_ocr(sp, text, font):
+    """Editor info for a span read by OCR: the shape matches are the font choices."""
+    i = int(font[1:]) if re.fullmatch(r"m\d+", font or "") else 0
+    m = sp["matches"][min(i, len(sp["matches"]) - 1)]
+    f = fitz.Font(fontfile=m["path"])
+    pct = round(100 * m["score"])
+    return {
+        "fonts": [{"label": f"{m['label']}, {m['size']}pt ({pct}% shape match, installed on this computer)",
+                   "kind": "match", "exact": pct >= 90, "chars": ""}],
+        "missing": "".join(sorted({c for c in text if not c.isspace() and not f.has_glyph(ord(c))})),
+        "width_old": round(f.text_length(sp["text"], fontsize=m["size"]), 2),
+        "width_new": round(f.text_length(text, fontsize=m["size"]), 2),
+        "choices": [{"value": f"m{k}", "label": f"{x['label']} · {round(100 * x['score'])}%"}
+                    for k, x in enumerate(sp["matches"])],
+        "ocr": True,
+    }
+
+# ---------------------------------------------------------------------- http
+
+
+DOWNLOADS = {}
+HISTORY_LIMIT = 15
+
+
+class NeedPassword(Exception):
+    pass
+
+
+def make_state(name, data, password=None):
+    """Open a PDF for editing. Password-protected files are unlocked first."""
+    doc = fitz.open("pdf", data)
+    unlocked = False
+    if doc.needs_pass:
+        if not password or not doc.authenticate(password):
+            raise NeedPassword("Wrong password." if password else "This PDF is password-protected.")
+        data = doc.tobytes(encryption=fitz.PDF_ENCRYPT_NONE, garbage=1)
+        doc = fitz.open("pdf", data)
+        unlocked = True
+    spans = extract_spans(doc)
+    st = {
+        "name": name, "orig": data, "spans": spans, "edits": {}, "lock": threading.Lock(),
+        "check_doc": doc, "check_cache": {}, "view": None, "unlocked": unlocked,
+        "history": [], "future": [],
+    }
+    build(st)
+    return st
+
+
+def payload(doc_id, st, **extra):
+    doc = st["check_doc"]
+    out = {"id": doc_id, "name": st["name"],
+           "pages": [{"w": p.rect.width, "h": p.rect.height} for p in doc],
+           "spans": st["spans"], "fonts": font_table(doc, st["spans"]),
+           "warning": diagnose(doc, st["spans"]), "meta": doc.metadata or {},
+           "edits": list(st["edits"].values()), "unlocked": st.get("unlocked"),
+           "can_undo": bool(st["history"]), "can_redo": bool(st["future"]),
+           "size": len(st["edited"])}
+    out.update(extra)
+    return out
+
+
+def replace_doc(doc_id, st, data, note):
+    """A tool changed the document: the result becomes the open file, the old one is kept for undo."""
+    new = make_state(st["name"], data)
+    st.get("png", {}).clear()
+    new["history"] = (st["history"] + [st])[-HISTORY_LIMIT:]
+    new["last_note"] = note
+    DOCS[doc_id] = new
+    return new
+
+
+def tool_context(st):
+    if not st:
+        return {"name": "document.pdf"}
+    ocr_spans = [s for s in st["spans"] if s.get("ocr")]
+    ocr_text = {}
+    for s in ocr_spans:
+        ocr_text.setdefault(s["page"], []).append(s["text"])
+    return {"name": st["name"], "title": (st["check_doc"].metadata or {}).get("title"),
+            "ocr_spans": ocr_spans, "ocr_text": {k: "\n".join(v) for k, v in ocr_text.items()}}
+
+
+def reorganize(data, items):
+    """Pages view: rebuild the document from a list of {src, rotate} / {blank: true}."""
+    src = fitz.open("pdf", data)
+    out = fitz.open()
+    last = src[0].rect
+    for it in items:
+        if it.get("blank"):
+            out.new_page(width=last.width, height=last.height)
+            continue
+        i = int(it["src"])
+        out.insert_pdf(src, from_page=i, to_page=i)
+        page = out[-1]
+        last = src[i].rect
+        if it.get("rotate"):
+            page.set_rotation((page.rotation + int(it["rotate"])) % 360)
+    if not out.page_count:
+        raise tools.ToolError("A PDF needs at least one page.")
+    return out.tobytes(garbage=3, deflate=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json", headers=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+
+    def _state(self, doc_id):
+        st = DOCS.get(doc_id)
+        if not st:
+            self._send(404, {"error": "That PDF is no longer open. Load it again."})
+        return st
+
+    def _attachment(self, name, data, mime):
+        ascii_fn = name.encode("ascii", "replace").decode().replace('"', "")
+        disp = 'attachment; filename="' + ascii_fn + "\"; filename*=UTF-8''" + quote(name)
+        return self._send(200, data, mime, {"Content-Disposition": disp})
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path in ("/", "/index.html"):
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if u.path == "/api/tools":
+            return self._send(200, tools.catalog())
+        if u.path == "/api/file":
+            item = DOWNLOADS.get(q.get("t"))
+            if not item:
+                return self._send(404, {"error": "That download has expired. Run the tool again."})
+            return self._attachment(*item)
+        if u.path in ("/api/render", "/api/thumb"):
+            st = self._state(q.get("id"))
+            if not st:
+                return
+            with st["lock"]:
+                src = st["check_doc"] if q.get("orig") else st["view"]
+                n = int(q.get("page", 0))
+                if n >= src.page_count:
+                    return self._send(404, {"error": "no such page"})
+                cache = st.setdefault("png", {})
+                key = (u.path, n, q.get("w") or q.get("z") or "", bool(q.get("orig")))
+                png = cache.get(key)
+                if png is None:
+                    page = src[n]
+                    if u.path == "/api/thumb":
+                        zoom = float(q.get("w", 180)) / page.rect.width
+                    else:
+                        zoom = min(5.0, max(1.0, float(q.get("z", ZOOM))))
+                    png = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
+                    if len(cache) > 300:
+                        cache.clear()
+                    cache[key] = png
+            return self._send(200, png, "image/png")
+        if u.path == "/api/download":
+            st = self._state(q.get("id"))
+            if not st:
+                return
+            base = re.sub(r"\.pdf$", "", st["name"], flags=re.I)
+            return self._attachment(base + "-edited.pdf", st["edited"], "application/pdf")
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        try:
+            if u.path == "/api/open":
+                data = self._body()
+                name = unquote(self.headers.get("X-Filename", "document.pdf"))
+                password = unquote(self.headers.get("X-Password", "")) or None
+                try:
+                    st = make_state(name, data, password)
+                except NeedPassword as ex:
+                    return self._send(401, {"error": str(ex), "needs_password": True})
+                doc_id = uuid.uuid4().hex
+                DOCS[doc_id] = st
+                return self._send(200, payload(doc_id, st))
+            body = json.loads(self._body() or b"{}")
+            if u.path == "/api/tool":
+                tool = body.get("tool")
+                doc_id = body.get("id")
+                st = DOCS.get(doc_id) if doc_id else None
+                if doc_id and not st:
+                    return self._send(404, {"error": "That PDF is no longer open. Load it again."})
+                files = [(f["name"], base64.b64decode(f["data"])) for f in body.get("files", [])]
+                with (st["lock"] if st else threading.Lock()):
+                    data = st["edited"] if st else None
+                    result = tools.run(tool, data, body.get("params"), files, tool_context(st))
+                if isinstance(result, tools.Pdf):
+                    if st:
+                        new = replace_doc(doc_id, st, result.data, result.note)
+                    else:
+                        doc_id = uuid.uuid4().hex
+                        name = re.sub(r"\.[^.]+$", "", files[0][0]) + ".pdf" if files else "document.pdf"
+                        new = DOCS[doc_id] = make_state(name, result.data)
+                    return self._send(200, payload(doc_id, new, note=result.note, replaced=True))
+                if isinstance(result, tools.Download):
+                    token = uuid.uuid4().hex
+                    DOWNLOADS[token] = (result.name, result.data, result.mime)
+                    while len(DOWNLOADS) > 20:
+                        DOWNLOADS.pop(next(iter(DOWNLOADS)))
+                    return self._send(200, {"download": f"/api/file?t={token}", "name": result.name,
+                                            "size": len(result.data), "note": result.note})
+                return self._send(200, {"info": {"title": result.title, "rows": result.rows}, "note": result.note})
+            st = self._state(body.get("id"))
+            if not st:
+                return
+            if u.path == "/api/pages":
+                with st["lock"]:
+                    data = reorganize(st["edited"], body.get("pages", []))
+                new = replace_doc(body["id"], st, data, "Page changes applied.")
+                return self._send(200, payload(body["id"], new, note=new["last_note"], replaced=True))
+            if u.path in ("/api/undo", "/api/redo"):
+                if u.path == "/api/undo" and st["history"]:
+                    prev = st["history"][-1]
+                    prev["future"] = [st] + st["future"]
+                    DOCS[body["id"]] = prev
+                    return self._send(200, payload(body["id"], prev, note="Undone.", replaced=True))
+                if u.path == "/api/redo" and st["future"]:
+                    nxt = st["future"][0]
+                    nxt["future"] = st["future"][1:]
+                    DOCS[body["id"]] = nxt
+                    return self._send(200, payload(body["id"], nxt, note="Redone.", replaced=True))
+                return self._send(200, {"nothing": True})
+            if u.path == "/api/check":
+                sp = st["spans"][int(body["span"])]
+                if sp.get("ocr"):
+                    return self._send(200, check_ocr(sp, body.get("text", ""), body.get("font", "m0")))
+                with st["lock"]:
+                    doc = st["check_doc"]
+                    cands = font_candidates(doc, doc[sp["page"]], sp, st["check_cache"])
+                    info = describe(sp, cands, body.get("text", ""), body.get("font", "auto"))
+                    names = {"embedded": "From the PDF", "installed": "Installed copy", "standard": "Standard font"}
+                    kinds = sorted({c.kind for c in cands}, key=list(names).index)
+                    info["choices"] = [{"value": "auto", "label": "Best match"}] + \
+                                      [{"value": k, "label": names[k]} for k in kinds]
+                return self._send(200, info)
+            if u.path == "/api/edits":
+                edits = {}
+                for e in body.get("edits", []):
+                    sp = st["spans"][int(e["span"])]
+                    if not sp["editable"]:
+                        continue
+                    font = e.get("font", "auto")
+                    edits[str(e["span"])] = {"span": int(e["span"]), "text": e.get("text", ""),
+                                             "align": e.get("align", sp["align"]), "font": font,
+                                             "match": int(font[1:]) if re.fullmatch(r"m\d+", font) else 0}
+                with st["lock"]:
+                    st["edits"] = edits
+                    build(st)
+                return self._send(200, {"ok": True, "count": len(edits), "size": len(st["edited"]),
+                                        "changed": st.get("changed", [])})
+        except tools.ToolError as ex:
+            return self._send(400, {"error": str(ex)})
+        except Exception as ex:  # surface the reason in the UI
+            return self._send(500, {"error": f"{type(ex).__name__}: {ex}"})
+        self._send(404, {"error": "not found"})
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    url = f"http://localhost:{PORT}"
+    print(f"Pica running at {url}  (Ctrl+C to stop)", flush=True)
+    try:
+        import ocr
+        threading.Thread(target=ocr.warm, daemon=True).start()
+    except Exception:
+        pass
+    if "--no-browser" not in sys.argv:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
