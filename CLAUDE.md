@@ -23,6 +23,7 @@ Needs Python 3.10+ with `pymupdf`, `pillow` and `numpy`. OCR (scanned pages, tex
 | `ocr.ps1` | Calls Windows.Media.Ocr for one image |
 | `tools.py` | The 47 tools (organize, edit, convert, forms, secure and optimize), each with a field schema the UI renders, plus internal actions for markup, form fields, placing signatures, text blocks and letterheads |
 | `index.html` | The whole UI: Edit text, Pages and Tools views |
+| `logo.svg` | The mark: a red square with a geometric p (its counter is a square, for the pica unit); also the favicon |
 
 Open files live in memory (`DOCS` in `server.py`). Files the user saves go to `%LOCALAPPDATA%\Pica\library\<id>\` (`original.pdf`, `edited.pdf`, `spans.json`, `doc.json`), outside the repo; `PICA_LIBRARY` overrides the folder. Saved signatures, initials, text blocks and letterheads go to `%LOCALAPPDATA%\Pica\assets\` (`PICA_ASSETS` overrides).
 

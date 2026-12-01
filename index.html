@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Pica</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100,400..700&display=swap" />
 <style>
@@ -40,7 +41,6 @@
   :root[data-theme="dark"] .btn.primary:hover:not(:disabled) { background: var(--red-fill-hover); border-color: var(--red-fill-hover); color: #fff; }
   :root[data-theme="dark"] .btn.primary:disabled { background: var(--sunk); border-color: var(--line); color: var(--muted); opacity: 1; }
   :root[data-theme="dark"] .thumb.sel, :root[data-theme="dark"] .thumb:hover { background: var(--sunk); }
-  :root[data-theme="dark"] .mark::before { background: var(--red-fill); }
 
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -67,7 +67,7 @@
   .htitle.tight { visibility: hidden; }
   .mark { display: flex; align-items: center; gap: 8px; margin: 0 8px 0 0; font-size: 16px; line-height: 1;
           font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
-  .mark::before { content: ""; width: 12px; height: 12px; background: var(--red); }
+  .mark .logo { width: 20px; height: 20px; flex: none; color: #e3000f; }
   .views { display: flex; align-self: stretch; }
   .views button { position: relative; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0;
                   background: none; color: var(--muted); font-weight: 500; transition: color .15s var(--ease); }
@@ -480,7 +480,7 @@
 </svg>
 <header>
   <div class="hl">
-  <h1 class="mark">Pica</h1>
+  <h1 class="mark"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="currentColor"/><path fill="#fff" fill-rule="evenodd" d="M18 14H46V42H27V50H18ZM27 23V33H37V23Z"/></svg>Pica</h1>
   <nav class="views" aria-label="View">
     <button data-view="edit" class="on" title="Alt+1"><span class="vn">1</span>Edit text</button>
     <button data-view="pages" title="Alt+2"><span class="vn">2</span>Pages</button>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Pica">
+  <title>Pica</title>
+  <!-- A red square and a geometric lowercase p. Its counter is a perfect square:
+       the pica is the typesetter's unit of measure. -->
+  <rect width="64" height="64" fill="#e3000f"/>
+  <path fill="#fff" fill-rule="evenodd" d="M18 14H46V42H27V50H18ZM27 23V33H37V23Z"/>
+</svg>

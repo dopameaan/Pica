@@ -1,3 +1,5 @@
+<img src="logo.svg" alt="Pica" width="64" />
+
 # Pica
 PDF Editor with over 47 tools and features running local on your machine, Skip all those scammy pdf editors online and Download PICA
 

@@ -1180,6 +1180,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
+        if u.path in ("/favicon.svg", "/logo.svg"):
+            with open(os.path.join(HERE, "logo.svg"), "rb") as f:
+                return self._send(200, f.read(), "image/svg+xml")
         if u.path == "/api/tools":
             return self._send(200, tools.catalog())
         if u.path == "/api/library":
