@@ -65,6 +65,8 @@ def pages_from(spec, count):
             b = int(m.group(2) or count)
         elif part.isdigit():
             a = b = int(part)
+        elif part.lower() in ("first", "last"):
+            a = b = 1 if part.lower() == "first" else count
         elif part.lower() in ("odd", "even"):
             out += [i for i in range(count) if (i % 2 == 0) == (part.lower() == "odd")]
             continue
@@ -1158,6 +1160,45 @@ def annot_list(doc):
     return out
 
 
+def t_annot_move(doc, p, files, ctx):
+    """Internal: drag a note, drawing, box, circle or arrow somewhere else."""
+    page = doc[int(p["page"])]
+    for a in page.annots() or []:
+        if a.xref != int(p["xref"]):
+            continue
+        dx, dy = float(p.get("dx", 0)), float(p.get("dy", 0))
+        kind = a.type[0]
+        if kind in (fitz.PDF_ANNOT_LINE, fitz.PDF_ANNOT_INK, fitz.PDF_ANNOT_POLY_LINE, fitz.PDF_ANNOT_POLYGON):
+            # These are drawn from their points: shift every point.
+            info, rgb, width, opacity = a.info, a.colors.get("stroke"), a.border.get("width", 2), a.opacity
+            ends = a.line_ends if kind == fitz.PDF_ANNOT_LINE else None
+            verts = a.vertices
+            page.delete_annot(a)
+            if kind == fitz.PDF_ANNOT_LINE:
+                (x0, y0), (x1, y1) = verts[:2]
+                b = page.add_line_annot(fitz.Point(x0 + dx, y0 + dy), fitz.Point(x1 + dx, y1 + dy))
+                if ends:
+                    b.set_line_ends(*ends)
+            else:
+                strokes = verts if verts and isinstance(verts[0], (list, tuple)) and verts[0] and isinstance(verts[0][0], (list, tuple)) else [verts]
+                b = page.add_ink_annot([[(x + dx, y + dy) for x, y in st] for st in strokes])
+            b.set_border(width=width or 2)
+            if rgb:
+                b.set_colors(stroke=rgb)
+            if opacity is not None and opacity >= 0:
+                b.set_opacity(opacity)
+            b.set_info(info)
+            b.update()
+        elif kind in (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_UNDERLINE, fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY):
+            raise ToolError("Highlights stay on their text. Remove it and mark the new text instead.")
+        else:
+            r = a.rect
+            a.set_rect(fitz.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
+            a.update()
+        return Pdf(save(doc), "Markup moved.")
+    raise ToolError("That markup is already gone.")
+
+
 def t_annot_delete(doc, p, files, ctx):
     page = doc[int(p["page"])]
     for a in page.annots() or []:
@@ -1281,6 +1322,8 @@ def t_field_edit(doc, p, files, ctx):
     page = doc[int(p["page"])]
     for w in page.widgets() or []:
         if w.xref == int(p["xref"]):
+            if p.get("rect"):
+                w.rect = fitz.Rect(*p["rect"])
             if p.get("name"):
                 w.field_name = p["name"].strip()[:60]
             if p.get("options") is not None and w.field_type in (fitz.PDF_WIDGET_TYPE_COMBOBOX, fitz.PDF_WIDGET_TYPE_LISTBOX):
@@ -1380,18 +1423,13 @@ def t_detect_fields(doc, p, files, ctx):
 # ================================================================ text blocks and letterheads
 
 
-def t_place_text(doc, p, files, ctx):
-    """Internal: a saved text block (name, title, address...) placed in a box."""
-    page = doc[int(p["page"])]
-    lines = [l for l in (p.get("lines") or []) if l is not None]
+def draw_text_block(page, r, lines, size=11, rgb=(0.04, 0.04, 0.04), bold_first=True, align="left"):
+    """Lines of text fitted into the rectangle r (shrunk until every line fits)."""
+    lines = [l for l in lines if l is not None]
     if not any(l.strip() for l in lines):
-        raise ToolError("The text block is empty.")
-    r = fitz.Rect(*p["rect"])
-    rgb = color(p.get("color"), (0.04, 0.04, 0.04))
-    size = num(p, "size", 11, 4, 72)
-    bold_first = p.get("bold_first", True)
-    align = {"left": 0, "center": 1, "right": 2}.get(p.get("align"), 0)
-    # Fit: shrink until every line fits the box the user dragged.
+        return
+    a = {"left": 0, "center": 1, "right": 2}.get(align, 0)
+    size = float(size)
     while size > 4:
         need_h = size * 1.25 * len(lines)
         need_w = max(fitz.Font("hebo" if (bold_first and i == 0) else "helv").text_length(l, fontsize=size)
@@ -1403,9 +1441,18 @@ def t_place_text(doc, p, files, ctx):
     for i, line in enumerate(lines):
         f = "hebo" if (bold_first and i == 0) else "helv"
         w = fitz.Font(f).text_length(line, fontsize=size)
-        x = r.x0 + (0 if align == 0 else (r.width - w) / (2 if align == 1 else 1))
+        x = r.x0 + (0 if a == 0 else (r.width - w) / (2 if a == 1 else 1))
         page.insert_text((x, y), line, fontname=f, fontsize=size, color=rgb, overlay=True)
         y += size * 1.25
+
+
+def t_place_text(doc, p, files, ctx):
+    """Internal: a saved text block (name, title, address...) placed in a box."""
+    lines = [l for l in (p.get("lines") or []) if l is not None]
+    if not any(l.strip() for l in lines):
+        raise ToolError("The text block is empty.")
+    draw_text_block(doc[int(p["page"])], fitz.Rect(*p["rect"]), lines, num(p, "size", 11, 4, 72),
+                    color(p.get("color"), (0.04, 0.04, 0.04)), p.get("bold_first", True), p.get("align", "left"))
     return Pdf(save(doc), "Text placed.")
 
 
@@ -1606,7 +1653,10 @@ TOOLS = [
 BY_ID = {t["id"]: t for t in TOOLS}
 INTERNAL = {"place": t_place, "annotate": t_annotate, "annot_delete": t_annot_delete, "fill": t_fill,
             "add_field": t_add_field, "field_delete": t_field_delete, "field_edit": t_field_edit,
-            "place_text": t_place_text, "letterhead": t_letterhead}
+            "place_text": t_place_text, "letterhead": t_letterhead, "annot_move": t_annot_move}
+INTERNAL_LABEL = {"place": "Placed", "annotate": "Markup", "annot_delete": "Markup removed", "annot_move": "Markup moved",
+                  "fill": "Form filled", "add_field": "Form field added", "field_delete": "Form field removed",
+                  "field_edit": "Form field changed", "place_text": "Text block", "letterhead": "Letterhead"}
 
 
 def catalog():

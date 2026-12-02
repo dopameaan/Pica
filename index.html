@@ -117,7 +117,30 @@
   body.edit-only-hidden .edit-only { display: none !important; }
 
   /* ---------------------------------------------------------------- edit view */
-  main { display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  main { position: relative; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  /* find & replace: a small tool fixed to the top left of the page area */
+  #findFloat { position: absolute; top: 12px; left: 316px; z-index: 8; display: flex; align-items: center; gap: 4px; padding: 4px;
+               background: var(--paper); border: 1px solid var(--line); box-shadow: 0 6px 18px rgba(0, 0, 0, .12); }
+  #findFloat .findpanel { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  #findToggle[aria-expanded="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  :root[data-theme="dark"] #findToggle[aria-expanded="true"] { background: var(--red-fill); border-color: var(--red-fill); color: #fff; }
+  body.nodoc #findFloat { display: none !important; }
+  /* moving things on the page */
+  #pages .span:not(.locked):not(.pending) { touch-action: none; }
+  .span.dragging, .obj-box.dragging, .fld-box.dragging, .annot-box.dragging { opacity: .7; outline: 1.5px solid #e3000f !important; z-index: 9; }
+  .obj-box { position: absolute; z-index: 5; outline: 1px dashed rgba(10, 10, 10, .45); cursor: move; touch-action: none; }
+  .obj-box:hover, .obj-box:focus-within { outline: 1.5px solid #e3000f; }
+  .obj-box .ox { position: absolute; top: -11px; right: -11px; display: none; place-items: center; width: 22px; height: 22px; padding: 0;
+                 border: 1px solid #0a0a0a; background: #fff; color: #0a0a0a; border-radius: 0; }
+  .obj-box .ox:hover { background: #e3000f; border-color: #e3000f; color: #fff; }
+  .obj-box .ox .i { width: 12px; height: 12px; }
+  .obj-box .oh { position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; background: #e3000f; cursor: nwse-resize; display: none; }
+  .obj-box:hover .ox, .obj-box:hover .oh, .obj-box:focus-within .ox, .obj-box:focus-within .oh { display: grid; }
+  .annot-box.movable { pointer-events: auto; cursor: move; touch-action: none; }
+  body[data-mode=markup] .obj-box, body[data-mode=fields] .obj-box, body.placing .obj-box { pointer-events: none; }
+  .actions .lefts { margin-right: auto; display: flex; gap: 8px; }
+  #edits li.step b { font-weight: 600; }
+  .fld .pgcustom { margin-top: 4px; }
   main[hidden], .viewpane[hidden] { display: none !important; }
   .viewpane { min-height: 0; overflow: auto; }
   aside { background: var(--paper); overflow: auto; padding: 16px 12px 40px; }
@@ -144,7 +167,7 @@
   .x { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 4px; }
   .x:hover { color: var(--red-ink); }
 
-  #viewer { overflow: auto; padding: 40px 32px; position: relative; background: var(--field); }
+  #viewer { overflow: auto; padding: 76px 32px 40px; position: relative; background: var(--field); }
   #warning { max-width: 760px; margin: 0 auto 24px; padding: 12px 16px; background: var(--paper); border: 1px solid var(--line); color: var(--ink-2); }
   .page { position: relative; margin: 0 auto 48px; background: #fff; outline: 1px solid rgba(0, 0, 0, .14); }
   .page img { display: block; width: 100%; height: auto; user-select: none; }
@@ -476,6 +499,7 @@
   <symbol id="i-form" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6"/><rect x="3" y="14" width="18" height="6"/><path d="M6 7h5M6 17h3"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M3 20c3 0 4-6 7-6s1 4 4 4 3-3 7-3"/><path d="m15 3 4 4-7 7H8v-4Z"/></symbol>
   <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8"/><path d="M6 14h12v7H6Z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-select" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18"/><path d="m8 12 3 3 5-6"/></symbol>
 </svg>
 <header>
@@ -518,20 +542,11 @@
     <button class="ib" id="zoomFit" title="Fit width (Ctrl+0)">Fit width</button>
   </span>
   <span class="sep edit-only"></span>
-  <span class="grp edit-only find">
-    <svg class="i dimi"><use href="#i-search"/></svg>
-    <input type="search" id="findBox" placeholder="Find" title="Find text (Ctrl+F)" aria-label="Find text" />
-    <span id="findCount"></span>
-    <button class="ib sq" id="findPrev" title="Previous (Shift+Enter)" aria-label="Previous match"><svg class="i"><use href="#i-up"/></svg></button>
-    <button class="ib sq" id="findNext" title="Next (Enter)" aria-label="Next match"><svg class="i"><use href="#i-down"/></svg></button>
-    <input type="text" id="replBox" placeholder="Replace with" aria-label="Replace with" />
-    <button class="ib" id="replAll" title="Replace every match">Replace all</button>
-  </span>
-  <span class="sep edit-only"></span>
   <button class="ib edit-only" id="origBtn" title="Hold to see the original (or hold O)"><svg class="i"><use href="#i-eye"/></svg>Original</button>
   <label class="chk edit-only" title="Mark every date found in the text"><input type="checkbox" id="showDates" checked /> Highlight dates</label>
   <span class="sep edit-only"></span>
   <span class="grp edit-only">
+    <button class="ib" id="layoutBtn" aria-pressed="false" title="Save current layout: edited text stays inside its space and never runs into the next text"><svg class="i"><use href="#i-lock"/></svg>Save current layout</button>
     <button class="ib" id="addTextBtn" aria-pressed="false" title="Type new text anywhere on a page"><svg class="i"><use href="#i-type"/></svg>Add text</button>
     <button class="ib" id="markBtn" aria-pressed="false" title="Highlight, comment, draw and point"><svg class="i"><use href="#i-mark"/></svg>Markup</button>
     <button class="ib" id="fieldsBtn" aria-pressed="false" title="Draw, rename and find form fields"><svg class="i"><use href="#i-form"/></svg>Form fields</button>
@@ -567,6 +582,18 @@
     <details class="sec" data-sec="fonts" open><summary><svg class="i chev"><use href="#i-chev"/></svg>Fonts in this file<span class="cnt" id="cntFonts"></span></summary>
       <ul class="list" id="fonts"><li class="empty">Open a PDF first.</li></ul></details>
   </aside>
+  <div id="findFloat" class="edit-only">
+    <button class="ib sq" id="findToggle" title="Find and replace (Ctrl+F)" aria-label="Find and replace" aria-expanded="false" aria-controls="findPanel"><svg class="i"><use href="#i-search"/></svg></button>
+    <div class="findpanel" id="findPanel" hidden>
+      <input type="search" id="findBox" placeholder="Find" title="Find text (Ctrl+F)" aria-label="Find text" />
+      <span id="findCount"></span>
+      <button class="ib sq" id="findPrev" title="Previous (Shift+Enter)" aria-label="Previous match"><svg class="i"><use href="#i-up"/></svg></button>
+      <button class="ib sq" id="findNext" title="Next (Enter)" aria-label="Next match"><svg class="i"><use href="#i-down"/></svg></button>
+      <input type="text" id="replBox" placeholder="Replace with" aria-label="Replace with" />
+      <button class="ib" id="replAll" title="Replace every match">Replace all</button>
+      <button class="ib sq" id="findClose" title="Close (Esc)" aria-label="Close find"><svg class="i"><use href="#i-x"/></svg></button>
+    </div>
+  </div>
   <section id="viewer">
     <div id="drop">
       <p class="dk">Edit text, rearrange pages, run tools. All on this computer</p>
@@ -610,7 +637,7 @@
   </div>
   <div id="fontInfo">Checking font…</div>
   <div class="actions">
-    <button class="btn small left" id="revert" hidden>Undo this edit</button>
+    <span class="lefts"><button class="btn small" id="revert" hidden>Undo this edit</button><button class="btn small" id="delText" title="Remove this text from the page">Delete text</button></span>
     <button class="btn small" id="cancel">Cancel</button>
     <button class="btn small primary" id="apply">Apply</button>
   </div>
@@ -842,6 +869,16 @@ function renderSide() {
   const list = Object.values(edits);
   ul.innerHTML = list.length ? '' : '<li class="empty">Click any text on the page to change it.</li>';
   for (const [key, e] of Object.entries(edits)) {
+    if (e.obj) {
+      const li = document.createElement('li');
+      li.className = 'click';
+      const what = e.label || (e.obj === 'text' ? 'Text block' : 'Image');
+      li.innerHTML = `<div class="edit-row"><div class="txt"><em class="meta">Placed</em><br>${esc(what.charAt(0).toUpperCase() + what.slice(1))}${e.lines ? ` <span class="meta">${esc(e.lines[0] || '')}</span>` : ''}<div class="meta">Page ${e.page + 1} · drag it on the page to move</div></div><button class="x" title="Remove" aria-label="Remove">×</button></div>`;
+      li.addEventListener('click', () => document.querySelector(`.page[data-page="${e.page}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+      li.querySelector('.x').addEventListener('click', (ev) => { ev.stopPropagation(); delete edits[key]; commit(); });
+      ul.appendChild(li);
+      continue;
+    }
     const s = e.add ? addSpan(key) : doc.spans[e.span];
     const li = document.createElement('li');
     li.className = 'click';
@@ -911,6 +948,7 @@ function openEditor(s, anchor) {
   fm.dataset.want = e ? e.font : (s.ocr ? 'm0' : 'auto');
   $('#revert').hidden = !e;
   $('#revert').textContent = s.add ? 'Remove this text' : 'Undo this edit';
+  $('#delText').hidden = !!s.add || (e && e.text === '');
   $('#alignSeg').hidden = !!s.add; $('#alignSeg').previousElementSibling.hidden = !!s.add;
   setStyleUI(s, e);
   setAlign(align);
@@ -1000,7 +1038,7 @@ async function commit() {
   busy(true);
   $('#busy').textContent = 'Working…';
   try {
-    const r = await api('/api/edits', { id: doc.id, edits: Object.values(edits) });
+    const r = await api('/api/edits', { id: doc.id, edits: Object.values(edits), fit: !!window.picaFit });
     doc.boxes = r.boxes || {};
     if (r.fields) { doc.fields = r.fields; doc.annots = r.annots; }
     refreshImages(r && r.changed); markEdited(); drawAdds(); renderSide();
@@ -1019,9 +1057,11 @@ function apply() {
     edits[s.id] = { ...addInfo(s), text, align: 'left', font, ...style };
     closeEditor(); commit(); return;
   }
-  const untouched = text === s.text && align === s.align && (font === 'auto' || font === 'm0') && !Object.keys(style).length;
+  const prev = edits[s.id] || {};
+  const moved = prev.dx || prev.dy ? { dx: prev.dx, dy: prev.dy } : {};
+  const untouched = text === s.text && align === s.align && (font === 'auto' || font === 'm0') && !Object.keys(style).length && !moved.dx && !moved.dy;
   if (untouched) delete edits[s.id];
-  else edits[s.id] = { span: s.id, text, align, font, ...style };
+  else edits[s.id] = { span: s.id, text, align, font, ...style, ...moved };
   closeEditor(); commit();
 }
 
@@ -1034,6 +1074,12 @@ $('#alignSeg').addEventListener('click', (e) => { const b = e.target.closest('bu
 $('#apply').addEventListener('click', apply);
 $('#cancel').addEventListener('click', closeEditor);
 $('#revert').addEventListener('click', () => { if (current) { delete edits[current.id]; closeEditor(); commit(); } });
+$('#delText').addEventListener('click', () => {
+  if (!current || current.add) return;
+  const s = current, prev = edits[s.id] || {};
+  edits[s.id] = { ...prev, span: s.id, text: '', align: prev.align || s.align, font: prev.font || (s.ocr ? 'm0' : 'auto') };
+  window.picaLabel = 'text deletion'; closeEditor(); commit();
+});
 $('#newText').addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (current) e.picaClosed = true; closeEditor(); } });
 document.addEventListener('mousedown', (e) => { if (current && !e.target.closest('#editor') && !e.target.closest('.span')) closeEditor(); });
@@ -1070,7 +1116,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     const m = {};
     for (const e of list || []) {
       const { match, key, ...rest } = e;
-      if (e.add) m[key] = { ...rest, add: key.slice(1) }; else m[e.span] = rest;
+      if (e.obj) m[key] = rest; else if (e.add) m[key] = { ...rest, add: key.slice(1) }; else m[e.span] = rest;
     }
     return m;
   }
@@ -1149,6 +1195,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   const _renderSide = renderSide;
   renderSide = function () {
     _renderSide();
+    drawSteps();
     for (const [list, cnt] of [['#edits', '#cntEdits'], ['#dates', '#cntDates'], ['#fonts', '#cntFonts']]) {
       const n = $(list).querySelectorAll('li:not(.empty)').length;
       $(cnt).textContent = n || '';
@@ -1166,7 +1213,8 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   };
   const _commit = commit;
   commit = async function (fromHistory) {
-    if (fromHistory !== true) { S.actions.push({ type: 'edits', before: S.lastEdits, label: 'text edit' }); S.redo = []; }
+    if (fromHistory !== true) { S.actions.push({ type: 'edits', before: S.lastEdits, label: window.picaLabel || 'text edit' }); S.redo = []; }
+    window.picaLabel = null;
     await _commit();
     S.lastEdits = clone(edits); S.dirty = true;
     renderSide(); runFind(false); syncUndo(); refreshLib();
@@ -1523,6 +1571,16 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       dz.ondragleave = () => dz.classList.remove('over');
       dz.ondrop = (e) => { e.preventDefault(); e.stopPropagation(); dz.classList.remove('over'); add([...e.dataTransfer.files]); };
       drawFiles(w, f);
+    } else if (f.name === 'pages' && (f.type || 'text') === 'text') {
+      // Pages: pick from a list instead of typing a range (Custom still takes one).
+      const n = doc ? doc.pages.length : 0;
+      const each = n && n <= 60 ? Array.from({ length: n }, (_, i) => `<option value="${i + 1}">Page ${i + 1}</option>`).join('') : '';
+      w.innerHTML = `<label for="${id}_pick">${esc(f.label)}</label><select id="${id}_pick"><option value="">All pages</option>` +
+        `${n > 1 ? '<option value="first">First page</option><option value="last">Last page</option><option value="odd">Odd pages</option><option value="even">Even pages</option>' : ''}` +
+        `${each}<option value="custom">Custom range…</option></select>` +
+        `<input type="text" id="${id}" class="pgcustom" data-value value="" placeholder="e.g. 1-3, 5, 8-" hidden>`;
+      const pick = w.querySelector('select'), inp = w.querySelector('input');
+      pick.onchange = () => { const c = pick.value === 'custom'; inp.hidden = !c; if (c) inp.focus(); else inp.value = pick.value; };
     } else {
       const type = { number: 'number', password: 'password', color: 'color' }[f.type] || 'text';
       w.innerHTML = `<label for="${id}">${esc(f.label)}</label><input type="${type}" id="${id}" value="${esc(val)}" placeholder="${esc(f.placeholder || '')}" ${type === 'number' ? 'step="any"' : ''}>`;
@@ -1550,7 +1608,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   function readForm(panel) {
     const p = {};
     panel.querySelectorAll('.fld').forEach((w) => {
-      const n = w.dataset.name, el = w.querySelector('input:not([type=file]), select, textarea');
+      const n = w.dataset.name, el = w.querySelector('[data-value]') || w.querySelector('input:not([type=file]), select, textarea');
       if (!el) return;
       p[n] = el.type === 'checkbox' ? el.checked : el.value;
     });
@@ -1709,6 +1767,25 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       const files = S.place.dataUrl ? [{ name: 'image.png', b64: S.place.dataUrl.split(',')[1] }] : [];
       const label = { redact: 'redaction', sign: 'signature', initials: 'initials', text: 'text block' }[S.place.kind] || 'image';
       const tool = S.place.kind === 'text' ? 'place_text' : 'place';
+      if (S.place.kind !== 'redact') {
+        // Signatures, images and text blocks stay movable: they are part of the edits
+        // (drawn when the file is built) until a tool bakes the file.
+        const url = S.place.dataUrl;
+        endPlace();
+        busy(true);
+        try {
+          const oid = Date.now().toString(36);
+          const rec = { obj: url ? 'image' : 'text', oid, page: params.page, rect: params.rect, label };
+          if (url) rec.img = (await api('/api/image', { id: doc.id, data: url })).img;
+          else Object.assign(rec, { lines: extra.lines, bold_first: extra.bold_first !== false });
+          edits['o' + oid] = rec;
+          window.picaLabel = label;
+          await commit();
+          toast(`${label.charAt(0).toUpperCase() + label.slice(1)} placed. Drag it to move, or drag its corner to resize.`);
+        } catch (err) { toast(err.message); }
+        busy(false);
+        return;
+      }
       endPlace();
       busy(true);
       try { const j = await callTool(tool, params, files); docChanged(j, label); toast(j.note); }
@@ -1908,7 +1985,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   document.querySelectorAll('#mbMark .sw').forEach((b) => (b.onclick = () => pickColor(b.dataset.c)));
 
   // Form fields, markup and the drawing layer are redrawn whenever the pages are.
-  function drawLive() { if (!doc) return; drawFields(); drawAnnots(); drawLayers(); }
+  function drawLive() { if (!doc) return; drawFields(); drawAnnots(); drawObjs(); drawLayers(); }
   window.drawLive = drawLive;
   const pctBox = (el, r, p) => Object.assign(el.style, { left: `${r[0] / p.w * 100}%`, top: `${r[1] / p.h * 100}%`, width: `${(r[2] - r[0]) / p.w * 100}%`, height: `${(r[3] - r[1]) / p.h * 100}%` });
   const isOn = (f) => !!f.value && f.value !== 'Off';
@@ -1924,7 +2001,14 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       pctBox(b, f.rect, doc.pages[f.page]);
       b.title = making ? `${f.name}: click to rename` : f.readonly ? `${f.name} (read-only)` : `${f.name}: click to ${f.type === 'checkbox' || f.type === 'radio' ? (isOn(f) ? 'untick' : 'tick') : 'fill in'}`;
       b.setAttribute('aria-label', b.title);
-      if (making) b.innerHTML = `<span class="ftag">${esc(f.name)}</span>`;
+      if (making) {
+        b.innerHTML = `<span class="ftag">${esc(f.name)}</span>`;
+        b.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0) return;
+          ev.preventDefault();
+          dragMove(ev, b, (dx, dy) => docOp('field_edit', { page: f.page, xref: f.xref, rect: [f.rect[0] + dx, f.rect[1] + dy, f.rect[2] + dx, f.rect[3] + dy] }, 'field move', true));
+        });
+      }
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (making) return openFieldEd(f, b, 'edit');
@@ -1939,7 +2023,17 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (S.mode !== 'markup') return;
     for (const a of doc.annots || []) {
       const el = document.querySelector(`.page[data-page="${a.page}"]`); if (!el) continue;
-      const d = document.createElement('div'); d.className = 'annot-box';
+      const d = document.createElement('div');
+      const textMark = ['Highlight', 'Underline', 'StrikeOut', 'Squiggly'].includes(a.type);
+      d.className = 'annot-box' + (textMark ? '' : ' movable');
+      if (!textMark) {
+        d.title = 'Drag to move';
+        d.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0 || ev.target.closest('button')) return;
+          ev.preventDefault(); ev.stopPropagation();
+          dragMove(ev, d, (dx, dy) => docOp('annot_move', { page: a.page, xref: a.xref, dx, dy }, 'markup move', true));
+        });
+      }
       pctBox(d, a.rect, doc.pages[a.page]);
       d.innerHTML = `<button type="button" title="Remove this ${esc(a.type.toLowerCase())}" aria-label="Remove this ${esc(a.type.toLowerCase())}"><svg class="i"><use href="#i-x"/></svg></button>`;
       d.querySelector('button').addEventListener('click', (ev) => { ev.stopPropagation(); docOp('annot_delete', { page: a.page, xref: a.xref }, 'markup removal'); });
@@ -2104,6 +2198,140 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch { window.open(src, '_blank'); } };
     f.src = src;
   }
+
+  // ------------------------------------------------------------ moving things on the page
+  // Drag existing text, added text, placed signatures / images / text blocks, markup
+  // and (in Form fields) fields. A press without movement is still a click.
+  function swallowClick() {
+    const h = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+    addEventListener('click', h, { capture: true, once: true });
+    setTimeout(() => removeEventListener('click', h, { capture: true }), 400);
+  }
+  function dragMove(e, el, onDrop, onResize) {
+    const pageEl = el.closest('.page'); if (!pageEl) return;
+    const k = doc.pages[pageEl.dataset.page].w / pageEl.getBoundingClientRect().width;
+    const sx = e.clientX, sy = e.clientY;
+    let moved = false;
+    const move = (ev) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      if (!moved) { moved = true; el.classList.add('dragging'); closeEditor(); }
+      if (onResize) onResize(dx, dy); else el.style.transform = `translate(${dx}px, ${dy}px)`;
+    };
+    const up = (ev) => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+      if (!moved) return;
+      swallowClick();
+      onDrop((ev.clientX - sx) * k, (ev.clientY - sy) * k);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  }
+  // Text lines (existing and added): drag to move.
+  $('#pages').addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || S.place || S.mode === 'markup' || S.mode === 'fields') return;
+    const b = e.target.closest('.span');
+    if (!b || b.classList.contains('locked') || b.classList.contains('pending')) return;
+    const key = b.dataset.id;
+    dragMove(e, b, (dx, dy) => {
+      if (edits[key] && edits[key].add) {
+        edits[key] = { ...edits[key], x: edits[key].x + dx, y: edits[key].y + dy };
+      } else {
+        const sp = doc.spans[key]; if (!sp) return;
+        const prev = edits[key] || { span: sp.id, text: sp.text, align: sp.align, font: sp.ocr ? 'm0' : 'auto' };
+        edits[key] = { ...prev, dx: Math.round(((prev.dx || 0) + dx) * 100) / 100, dy: Math.round(((prev.dy || 0) + dy) * 100) / 100 };
+      }
+      window.picaLabel = 'move'; commit();
+    });
+  });
+  // A moved line's box follows the text.
+  const _markEdited = markEdited;
+  markEdited = function () {
+    _markEdited();
+    document.querySelectorAll('#pages .span:not(.added)').forEach((b) => {
+      const e = edits[b.dataset.id], sp = doc.spans[b.dataset.id];
+      if (!sp) return;
+      const p = doc.pages[sp.page], dx = (e && e.dx) || 0, dy = (e && e.dy) || 0;
+      b.style.left = `${(sp.bbox[0] + dx) / p.w * 100}%`; b.style.top = `${(sp.bbox[1] + dy) / p.h * 100}%`;
+      b.style.transform = '';
+    });
+  };
+  // Placed signatures, images and text blocks: drag to move, corner to resize, × to remove.
+  function drawObjs() {
+    document.querySelectorAll('.obj-box').forEach((b) => b.remove());
+    for (const [key, e] of Object.entries(edits)) {
+      if (!e.obj) continue;
+      const el = document.querySelector(`.page[data-page="${e.page}"]`); if (!el) continue;
+      const p = doc.pages[e.page], d = document.createElement('div');
+      d.className = 'obj-box'; d.tabIndex = 0; d.title = `${e.label || 'Placed item'}: drag to move`;
+      pctBox(d, e.rect, p);
+      d.innerHTML = `<button type="button" class="ox" title="Remove" aria-label="Remove ${esc(e.label || 'item')}"><svg class="i"><use href="#i-x"/></svg></button><span class="oh" title="Drag to resize"></span>`;
+      d.querySelector('.ox').addEventListener('click', (ev) => { ev.stopPropagation(); delete edits[key]; window.picaLabel = 'removal'; commit(); });
+      d.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('.ox')) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const [x0, y0, x1, y1] = e.rect, ratio = (x1 - x0) / Math.max(1, y1 - y0);
+        const resizing = !!ev.target.closest('.oh');
+        const kpx = el.getBoundingClientRect().width / p.w;  // CSS px per PDF unit
+        dragMove(ev, d, (dx, dy) => {
+          let r;
+          if (resizing) {
+            const w = Math.max(12, x1 - x0 + dx);
+            r = [x0, y0, x0 + w, e.obj === 'image' ? y0 + w / ratio : Math.max(y0 + 10, y1 + dy)];
+          } else r = [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
+          edits[key] = { ...e, rect: r.map((v) => Math.round(v * 100) / 100) };
+          window.picaLabel = resizing ? 'resize' : 'move'; commit();
+        }, resizing ? (dx, dy) => {
+          const w = Math.max(12, (x1 - x0) * kpx + dx);
+          d.style.width = w + 'px';
+          d.style.height = (e.obj === 'image' ? w / ratio : Math.max(10 * kpx, (y1 - y0) * kpx + dy)) + 'px';
+        } : null);
+      });
+      el.appendChild(d);
+    }
+  }
+
+  // ------------------------------------------------------------ tool changes in "Your edits"
+  function drawSteps() {
+    const steps = (doc && doc.steps) || [];
+    if (!steps.length) return;
+    const ul = $('#edits');
+    ul.querySelector('li.empty')?.remove();
+    const lastIsDoc = S.actions.length && S.actions[S.actions.length - 1].type === 'doc';
+    const frag = document.createDocumentFragment();
+    steps.forEach((st, i) => {
+      const li = document.createElement('li');
+      li.className = 'step';
+      const undoable = i === steps.length - 1 && lastIsDoc;
+      li.innerHTML = `<div class="edit-row"><div class="txt"><b>${esc(st.label)}</b><div class="meta">${esc(st.note)}</div></div>` +
+        `${undoable ? '<button class="x" title="Undo this change" aria-label="Undo this change">×</button>' : ''}</div>`;
+      li.querySelector('.x')?.addEventListener('click', (ev) => { ev.stopPropagation(); undo(); });
+      frag.appendChild(li);
+    });
+    ul.prepend(frag);
+  }
+
+  // ------------------------------------------------------------ save current layout
+  // On: an edited line that would run into the next text is set smaller to fit.
+  function setFit(on, recommit) {
+    window.picaFit = on;
+    try { localStorage.setItem('pica.fit', on ? '1' : ''); } catch {}
+    $('#layoutBtn').classList.toggle('on', on); $('#layoutBtn').setAttribute('aria-pressed', String(on));
+    if (recommit && doc && Object.keys(edits).length) commit(true);
+  }
+  let fitPref = false; try { fitPref = localStorage.getItem('pica.fit') === '1'; } catch {}
+  setFit(fitPref, false);
+  $('#layoutBtn').onclick = () => { setFit(!window.picaFit, true); toast(window.picaFit ? 'Layout saved: edited text keeps to its space.' : 'Layout free: edited text keeps its size.'); };
+
+  // ------------------------------------------------------------ find on the canvas
+  function openFind(open) {
+    $('#findPanel').hidden = !open;
+    $('#findToggle').setAttribute('aria-expanded', String(open));
+    if (open) { $('#findBox').focus(); $('#findBox').select(); }
+    else { $('#findBox').value = ''; runFind(false); }
+  }
+  $('#findToggle').onclick = () => openFind($('#findPanel').hidden);
+  $('#findClose').onclick = () => openFind(false);
+  $('#findPanel').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); openFind(false); $('#findToggle').focus(); } });
 
   // ------------------------------------------------------------ files: switch, save, delete
   // Every file opened this session stays open on the server; DS keeps each one's
@@ -2287,7 +2515,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (e.altKey && ['1', '2', '3'].includes(e.key)) { e.preventDefault(); setView(['edit', 'pages', 'tools'][+e.key - 1]); return; }
     if (mod && k === 's') { e.preventDefault(); if (!$('#download').disabled) $('#download').click(); return; }
     if (mod && k === 'k') { e.preventDefault(); setView('tools'); $('#toolSearch').focus(); $('#toolSearch').select(); return; }
-    if (mod && k === 'f' && S.view === 'edit') { e.preventDefault(); $('#findBox').focus(); $('#findBox').select(); return; }
+    if (mod && k === 'f' && S.view === 'edit') { e.preventDefault(); openFind(true); return; }
     if (typing(e.target)) return;
     if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
     if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); return; }

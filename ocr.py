@@ -447,6 +447,7 @@ def apply_edits(doc, page, jobs):
         page.insert_font(fontname=fontname, fontfile=m["path"])
         size = float(e.get("size") or m["size"])
         x, y = m["origin"]
+        x, y = x + float(e.get("dx") or 0), y + float(e.get("dy") or 0)  # moved by dragging
         old_w = font.text_length(sp["text"], fontsize=size)
         new_w = font.text_length(text, fontsize=size)
         align = e.get("align", sp["align"])

@@ -276,6 +276,9 @@ def _nums(s):
 
 
 def _hex_text(h):
+    if len(h) % 2:  # some writers put a bare code point here (e.g. <10783>) instead of UTF-16
+        v = int(h, 16)
+        return chr(v) if v < 0x110000 else ""
     b = bytes.fromhex(h)
     return b.decode("utf-16-be", errors="ignore") if len(b) % 2 == 0 else ""
 
@@ -285,7 +288,8 @@ def parse_tounicode(cmap):
     out = {}
     for block in re.findall(r"beginbfchar(.*?)endbfchar", cmap, re.S):
         for code, uni in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
-            out.setdefault(_hex_text(uni), bytes.fromhex(code))
+            if len(code) % 2 == 0:
+                out.setdefault(_hex_text(uni), bytes.fromhex(code))
     for block in re.findall(r"beginbfrange(.*?)endbfrange", cmap, re.S):
         for lo, hi, dst in re.findall(
                 r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]+>|\[[^\]]*\])", block):
@@ -391,7 +395,9 @@ class CodeFont:
     kind = "embedded"
     exact = True
 
-    def __init__(self, doc, xref, basefont, embedded=True):
+    def __init__(self, doc, xref, basefont, embedded=True, ink=None):
+        self.doc = doc
+        self.ink = ink if ink is not None else {}  # (font xref, letter) -> draws something
         sub = doc.xref_get_key(xref, "Subtype")[1]
         t, v = doc.xref_get_key(xref, "ToUnicode")
         cmap = parse_tounicode(doc.xref_stream(int(v.split()[0])).decode("latin-1")) if t == "xref" else {}
@@ -432,7 +438,28 @@ class CodeFont:
         self.longest = max(len(k) for k in self.map)
 
     def has(self, ch):
-        return ch in self.map
+        if ch not in self.map:
+            return False
+        if ch.isspace():
+            return True
+        if (self.xref, ch) not in self.ink:
+            self.prepare(ch)
+        return self.ink[(self.xref, ch)]
+
+    def prepare(self, text):
+        """Check, in one go, that these letters really draw. Subset fonts often keep a
+        letter in their character map after its shape was dropped, so trusting the map
+        alone made letters vanish (e.g. W and K in a bold heading)."""
+        todo = sorted({c for c in text if c in self.map and not c.isspace() and (self.xref, c) not in self.ink})
+        if not todo:
+            return
+        try:
+            res = glyph_ink(self.doc, self.xref, [self.encode(c) for c in todo])
+        except Exception as ex:
+            print(f"Glyph check failed for font {self.xref}: {ex}", flush=True)
+            res = [True] * len(todo)
+        for c, ok in zip(todo, res):
+            self.ink[(self.xref, c)] = ok
 
     def encode(self, text):
         out, i = b"", 0
@@ -454,6 +481,49 @@ class CodeFont:
             code = int.from_bytes(b[i:i + step], "big")
             total += self.w.get(code, self.dw if self.dw is not None else 500)
         return total * size / 1000
+
+
+def glyph_ink(doc, font_xref, codes):
+    """For each character code, whether drawing it with this font object leaves ink.
+
+    The letters are set on a scratch copy of a page that uses the font, so the font is
+    rendered exactly as the PDF defines it (subset, encoding, CID map and all)."""
+    pno = next((pg.number for pg in doc for f in pg.get_fonts(full=True) if f[0] == font_xref), None)
+    if pno is None:
+        return [True] * len(codes)
+    basefont = next(f[3] for f in doc[pno].get_fonts(full=True) if f[0] == font_xref)
+    tmp = fitz.open()
+    tmp.insert_pdf(doc, from_page=pno, to_page=pno, annots=False, widgets=False)
+    page = tmp[0]
+    txref = next((f[0] for f in page.get_fonts(full=True) if f[3] == basefont), None)
+    if txref is None:
+        return [True] * len(codes)
+    ref = _font_resource(tmp, page, txref)
+    cell, cols = 60, 10
+    rows = (len(codes) + cols - 1) // cols
+    W, H = cols * cell, rows * cell
+    for key, val in (("MediaBox", f"[0 0 {W} {H}]"), ("CropBox", "null"), ("Rotate", "0"), ("Annots", "null")):
+        tmp.xref_set_key(page.xref, key, val)
+    ops = ["BT", f"/{ref} 36 Tf 0 0 0 rg"]
+    for i, code in enumerate(codes):
+        col, row = i % cols, i // cols
+        ops.append(f"1 0 0 1 {col * cell + 12} {H - row * cell - 42} Tm <{code.hex()}> Tj")
+    ops.append("ET")
+    xr = tmp.get_new_xref()
+    tmp.update_object(xr, "<<>>")
+    tmp.update_stream(xr, " ".join(ops).encode("latin-1"))
+    tmp.xref_set_key(page.xref, "Contents", f"{xr} 0 R")
+    pix = tmp[0].get_pixmap(colorspace=fitz.csGRAY, alpha=False)
+    sw, buf = pix.width, pix.samples
+    out = []
+    for i in range(len(codes)):
+        col, row = i % cols, i // cols
+        x0, y0 = col * cell, row * cell
+        dark = sum(1 for y in range(y0, min(y0 + cell, pix.height), 2)
+                   for x in range(x0, min(x0 + cell, sw), 2) if buf[y * sw + x] < 140)
+        out.append(dark > 2)
+    tmp.close()
+    return out
 
 
 class FitzFont:
@@ -488,7 +558,7 @@ def font_candidates(doc, page, span, cache):
         key = ("c", xref)
         if key not in cache:
             try:
-                cache[key] = CodeFont(doc, xref, basefont, embedded=ext != "n/a")
+                cache[key] = CodeFont(doc, xref, basefont, embedded=ext != "n/a", ink=cache.setdefault("ink", {}))
             except Exception:
                 cache[key] = None
         if cache[key]:
@@ -566,6 +636,9 @@ def doc_fonts_named(doc, target, on_page):
 def plan_runs(cands, text, mode):
     """Split text into runs, each drawn with the first font that has its glyphs."""
     order = cands if mode == "auto" else ([c for c in cands if c.kind == mode] or cands)
+    for c in order:
+        if hasattr(c, "prepare"):
+            c.prepare(text)
     runs, missing = [], set()
     for ch in text:
         pick = next((c for c in order if c.has(ch)), None)
@@ -618,7 +691,7 @@ def _font_resource(doc, page, font_xref):
 
 def edit_page(state, e):
     """Page an edit is on: its span's page, or the page text was added to."""
-    return e["page"] if e.get("add") else state["spans"][e["span"]]["page"]
+    return e["page"] if (e.get("add") or e.get("obj")) else state["spans"][e["span"]]["page"]
 
 
 def added_span(state, e):
@@ -677,13 +750,15 @@ def build(state):
     for key in [k for k in cache if k[1] in state["changed"] and not k[3]]:
         del cache[key]
     doc = fitz.open("pdf", state["orig"])
-    cache = {}
+    cache = {"ink": state.setdefault("ink", {})}
     by_page = {}
     for e in state["edits"].values():
         by_page.setdefault(edit_page(state, e), []).append(e)
     boxes = {}
     for pno, edits in by_page.items():
         page = doc[pno]
+        objs = [e for e in edits if e.get("obj")]
+        edits = [e for e in edits if not e.get("obj")]
         ocr_jobs = [(state["spans"][e["span"]], e) for e in edits
                     if not e.get("add") and state["spans"][e["span"]].get("ocr")]
         if ocr_jobs:
@@ -691,12 +766,15 @@ def build(state):
             ocr.apply_edits(doc, page, ocr_jobs)
         edits = [e for e in edits if e.get("add") or not state["spans"][e["span"]].get("ocr")]
         if not edits:
+            draw_objects(page, objs, state)
             continue
         jobs, redact = [], False
         for e in edits:
             orig = added_span(state, e) if e.get("add") else state["spans"][e["span"]]
             sp = styled(orig, e)
-            sp["origin"], sp["bbox"] = orig["origin"], orig["bbox"]
+            dx, dy = float(e.get("dx") or 0), float(e.get("dy") or 0)  # moved by dragging
+            sp["origin"] = [orig["origin"][0] + dx, orig["origin"][1] + dy]
+            sp["bbox"] = [orig["bbox"][0] + dx, orig["bbox"][1] + dy, orig["bbox"][2] + dx, orig["bbox"][3] + dy]
             cands = font_candidates(doc, page, sp, cache)  # before redaction
             jobs.append((sp, e, plan_runs(cands, e["text"], e.get("font", "auto"))[0]))
             if orig.get("redact"):
@@ -730,6 +808,12 @@ def build(state):
                 continue
             size = sp["size"]
             width = sum(c.width(t, size) for c, t in runs)
+            if state.get("fit") and not e.get("add"):
+                # Keep the layout: text that would run into its neighbour is set smaller.
+                room = span_room(state, state["spans"][e["span"]])
+                if width > room > 0:
+                    k = max(0.6, room / width)
+                    size, width = size * k, width * k
             x0, x1 = sp["origin"][0], sp["bbox"][2]
             align = e.get("align", sp["align"])
             x = x1 - width if align == "right" else ((x0 + x1 - width) / 2 if align == "center" else x0)
@@ -760,6 +844,7 @@ def build(state):
                         wx += c.width(word, size)
                 x += c.width(t, size)
         flush_raw()
+        draw_objects(page, objs, state)
     if state["edits"]:
         # Installed fonts are embedded whole (~1 MB for Arial); keep only the glyphs used.
         try:
@@ -773,6 +858,70 @@ def build(state):
     if state.get("view"):
         state["view"].close()
     state["view"] = fitz.open("pdf", data)
+
+def span_room(state, sp):
+    """How wide a line may get before it runs into the next text on the same line
+    (or past the right edge of the text on the page)."""
+    cache = state.setdefault("room", {})
+    if sp["id"] in cache:
+        return cache[sp["id"]]
+    x0, y = sp["bbox"][0], sp["origin"][1]
+    same = [o for o in state["spans"] if o["page"] == sp["page"]]
+    nxt = [o["bbox"][0] for o in same if o is not sp and abs(o["origin"][1] - y) < 2 and o["bbox"][0] > sp["bbox"][2] - 1]
+    if nxt:
+        room = min(nxt) - x0 - 3
+    else:
+        right = max((o["bbox"][2] for o in same), default=sp["bbox"][2])
+        room = max(sp["bbox"][2], right) - x0
+    cache[sp["id"]] = room
+    return room
+
+
+def draw_objects(page, objs, state):
+    """Signatures, images and text blocks placed on the page; they stay movable until
+    a tool bakes the file."""
+    for e in objs:
+        r = fitz.Rect(e["rect"])
+        if e["obj"] == "image":
+            data = state.get("images", {}).get(e.get("img"))
+            if data:
+                page.insert_image(r, stream=data, overlay=True, keep_proportion=True)
+        elif e["obj"] == "text":
+            c = e.get("color", 0x0A0A0A)
+            tools.draw_text_block(page, r, e.get("lines") or [], e.get("size", 11),
+                                  ((c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255),
+                                  e.get("bold_first", True), e.get("align", "left"))
+
+
+def clean_obj(st, e):
+    """A placed signature / image / text block from the client."""
+    kind = e.get("obj")
+    if kind not in ("image", "text"):
+        raise tools.ToolError("Unknown kind of object.")
+    pno = int(e["page"])
+    if not 0 <= pno < len(st["check_doc"]):
+        raise tools.ToolError("No such page.")
+    x0, y0, x1, y1 = (float(v) for v in e["rect"])
+    rec = {"key": "o" + re.sub(r"\W", "", str(e.get("oid") or e.get("key", "")))[:24], "obj": kind, "page": pno,
+           "rect": [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)], "text": "", "label": str(e.get("label") or "")[:40]}
+    rec["oid"] = rec["key"][1:]
+    if kind == "image":
+        if e.get("img") not in st.get("images", {}):
+            raise tools.ToolError("That image is no longer here. Place it again.")
+        rec["img"] = e["img"]
+    else:
+        rec["lines"] = [str(l)[:200] for l in (e.get("lines") or [])][:12]
+        rec["bold_first"] = bool(e.get("bold_first", True))
+        rec["align"] = e.get("align") if e.get("align") in ("left", "center", "right") else "left"
+        try:
+            rec["size"] = min(72.0, max(4.0, float(e.get("size") or 11)))
+        except (TypeError, ValueError):
+            rec["size"] = 11.0
+        st_ = clean_style({"color": e.get("color")})
+        if "color" in st_:
+            rec["color"] = st_["color"]
+    return rec
+
 
 def clean_style(e):
     """Size / colour / bold / italic overrides from the editor (missing = keep the original)."""
@@ -832,7 +981,7 @@ class NeedPassword(Exception):
     pass
 
 
-def make_state(name, data, password=None, spans=None, edits=None):
+def make_state(name, data, password=None, spans=None, edits=None, images=None, fit=False):
     """Open a PDF for editing. Password-protected files are unlocked first.
 
     A file restored from the library passes its saved spans (so scanned pages
@@ -851,7 +1000,7 @@ def make_state(name, data, password=None, spans=None, edits=None):
     st = {
         "name": name, "orig": data, "spans": spans, "edits": {}, "lock": threading.Lock(),
         "check_doc": doc, "check_cache": {}, "view": None, "unlocked": unlocked,
-        "history": [], "future": [],
+        "history": [], "future": [], "images": dict(images or {}), "fit": bool(fit),
     }
     if edits:
         st["edits"] = {str(e.get("key", e.get("span"))): e for e in edits}
@@ -877,14 +1026,39 @@ def payload(doc_id, st, **extra):
            "warning": diagnose(doc, st["spans"]), "meta": meta, **live(st),
            "edits": list(st["edits"].values()), "unlocked": st.get("unlocked"),
            "can_undo": bool(st["history"]), "can_redo": bool(st["future"]),
-           "size": len(st["edited"]), "boxes": st.get("boxes", {})}
+           "size": len(st["edited"]), "boxes": st.get("boxes", {}), "fit": bool(st.get("fit")),
+           "steps": [x for h in st["history"] + [st] for x in (h.get("baked"), h.get("step")) if x]}
     out.update(extra)
     return out
 
 
-def replace_doc(doc_id, st, data, note):
+def edits_summary(st):
+    """What the text edits and placed items before a tool run were (the tool makes them
+    part of the page, so they would otherwise vanish from the edits list)."""
+    es = list(st["edits"].values())
+    if not es:
+        return None
+    parts = []
+    changed = sum(1 for e in es if e.get("span") is not None and e.get("text"))
+    removed = sum(1 for e in es if e.get("span") is not None and not e.get("text"))
+    added = sum(1 for e in es if e.get("add"))
+    placed = [e.get("label") or ("text block" if e.get("obj") == "text" else "image") for e in es if e.get("obj")]
+    if changed:
+        parts.append(f"{changed} line{'s' if changed > 1 else ''} changed")
+    if removed:
+        parts.append(f"{removed} removed")
+    if added:
+        parts.append(f"{added} added")
+    if placed:
+        parts.append("placed " + ", ".join(placed))
+    return {"label": "Text and placed items", "note": "; ".join(parts) + ". Now part of the page."}
+
+
+def replace_doc(doc_id, st, data, note, label=None):
     """A tool changed the document: the result becomes the open file, the old one is kept for undo."""
     new = make_state(st["name"], data)
+    new["step"] = {"label": label or "Change", "note": note or ""}
+    new["baked"] = edits_summary(st)
     st.get("png", {}).clear()
     new["history"] = (st["history"] + [st])[-HISTORY_LIMIT:]
     new["last_note"] = note
@@ -950,11 +1124,17 @@ def lib_save(doc_id, st):
         orig, edited = st["orig"], st["edited"]
         spans = json.dumps(st["spans"]).encode("utf-8")
         info = {"name": st["name"], "edits": list(st["edits"].values()),
-                "unlocked": bool(st.get("unlocked")), "pages": st["view"].page_count,
+                "unlocked": bool(st.get("unlocked")), "fit": bool(st.get("fit")), "pages": st["view"].page_count,
                 "size": len(edited), "saved": datetime.datetime.now().isoformat(timespec="seconds")}
     _write(os.path.join(folder, "original.pdf"), orig)
     _write(os.path.join(folder, "edited.pdf"), edited)
     _write(os.path.join(folder, "spans.json"), spans)
+    used = {e["img"] for e in info["edits"] if e.get("img")}
+    if used:
+        os.makedirs(os.path.join(folder, "images"), exist_ok=True)
+        for h in used:
+            if h in st.get("images", {}):
+                _write(os.path.join(folder, "images", h), st["images"][h])
     _write(os.path.join(folder, "doc.json"), json.dumps(info).encode("utf-8"))  # last: marks it complete
     track(doc_id)
     META[doc_id]["saved_rev"] = META[doc_id]["rev"]
@@ -973,8 +1153,14 @@ def lib_restore(doc_id):
                 spans = json.load(f)
         except Exception:
             spans = None  # read the text again
+        images = {}
+        folder = lib_path(doc_id, "images")
+        if os.path.isdir(folder):
+            for h in os.listdir(folder):
+                with open(os.path.join(folder, h), "rb") as f:
+                    images[h] = f.read()
         try:
-            st = make_state(info["name"], orig, spans=spans, edits=info.get("edits"))
+            st = make_state(info["name"], orig, spans=spans, edits=info.get("edits"), images=images, fit=info.get("fit"))
         except Exception as ex:  # edits no longer apply: fall back to the edited PDF as it was saved
             print(f"Library: rebuilding {doc_id} failed ({ex}); opening the saved edited copy.", flush=True)
             with open(lib_path(doc_id, "edited.pdf"), "rb") as f:
@@ -1273,7 +1459,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = tools.run(tool, data, body.get("params"), files, tool_context(st))
                 if isinstance(result, tools.Pdf):
                     if st and not result.new_name:
-                        new = replace_doc(doc_id, st, result.data, result.note)
+                        new = replace_doc(doc_id, st, result.data, result.note,
+                                          (tools.BY_ID.get(tool) or {}).get("title") or tools.INTERNAL_LABEL.get(tool))
                     else:
                         doc_id = uuid.uuid4().hex
                         name = result.new_name or (re.sub(r"\.[^.]+$", "", files[0][0]) + ".pdf" if files else "document.pdf")
@@ -1305,13 +1492,23 @@ class Handler(BaseHTTPRequestHandler):
             st = self._state(body.get("id"))
             if not st:
                 return
+            if u.path == "/api/image":
+                raw = body.get("data") or ""
+                m = re.match(r"data:image/[\w.+-]+;base64,(.+)$", raw, re.S)
+                data = base64.b64decode(m.group(1) if m else raw)
+                if not data or len(data) > 12 * 1024 * 1024:
+                    raise tools.ToolError("That image is empty or too big.")
+                import hashlib
+                h = hashlib.sha1(data).hexdigest()[:20]
+                st.setdefault("images", {})[h] = data
+                return self._send(200, {"img": h})
             if u.path == "/api/library/save":
                 lib_save(body["id"], st)
                 return self._send(200, lib_list())
             if u.path == "/api/pages":
                 with st["lock"]:
                     data = reorganize(st["edited"], body.get("pages", []))
-                new = replace_doc(body["id"], st, data, "Page changes applied.")
+                new = replace_doc(body["id"], st, data, "Page changes applied.", "Pages")
                 return self._send(200, payload(body["id"], new, note=new["last_note"], replaced=True))
             if u.path in ("/api/undo", "/api/redo"):
                 if u.path == "/api/undo" and st["history"]:
@@ -1348,6 +1545,10 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/edits":
                 edits = {}
                 for e in body.get("edits", []):
+                    if e.get("obj"):
+                        rec = clean_obj(st, e)
+                        edits[rec["key"]] = rec
+                        continue
                     font = e.get("font", "auto")
                     rec = {"text": e.get("text", ""), "font": font,
                            "match": int(font[1:]) if re.fullmatch(r"m\d+", font) else 0, **clean_style(e)}
@@ -1360,8 +1561,18 @@ class Handler(BaseHTTPRequestHandler):
                         if not sp["editable"]:
                             continue
                         rec.update(key=str(int(e["span"])), span=int(e["span"]), align=e.get("align", sp["align"]))
+                        for k in ("dx", "dy"):
+                            try:
+                                v = max(-3000.0, min(3000.0, float(e.get(k) or 0)))
+                            except (TypeError, ValueError):
+                                v = 0.0
+                            if v:
+                                rec[k] = round(v, 2)
                     edits[rec["key"]] = rec
                 with st["lock"]:
+                    fit = bool(body.get("fit"))
+                    if fit != bool(st.get("fit")):
+                        st["fit"], st["built"] = fit, {}  # every edited line is laid out again
                     st["edits"] = edits
                     build(st)
                 touched(body["id"])
