@@ -137,10 +137,10 @@ def extract_spans(doc):
     for pno, page in enumerate(doc):
         raw = page.get_text("rawdict")
         page_spans = []
-        for b in raw["blocks"]:
+        for bi, b in enumerate(raw["blocks"]):
             if b.get("type") != 0:
                 continue
-            for line in b["lines"]:
+            for li, line in enumerate(b["lines"]):
                 horizontal = abs(line["dir"][0] - 1) < 1e-3 and abs(line["dir"][1]) < 1e-3
                 for s in line["spans"]:
                     chars = s["chars"]
@@ -165,6 +165,7 @@ def extract_spans(doc):
                         "redact": [f[0] + fw * 0.3, oy - size * 0.6, l[2] - lw * 0.3, oy - size * 0.1],
                         "editable": horizontal and page.rotation == 0,
                         "date": bool(DATE_RE.search(text)),
+                        "blk": bi, "ln": li,
                     })
         kind = page_kind(page, page_spans)
         if kind != "text":
@@ -199,6 +200,173 @@ def extract_spans(doc):
     for i, sp in enumerate(spans):
         sp["id"] = i
     return spans
+
+
+BULLET_CHARS = set("•●▪■◦○‣∙·-–—*►▸✓✔➢➤�")
+
+
+def _bullet_span(ss):
+    """The first span of a line when it is only a bullet set apart from the text."""
+    if len(ss) < 2:
+        return None
+    t = ss[0]["text"].strip()
+    if len(t) == 1 and (t in BULLET_CHARS or (not t.isalnum() and 0xE000 <= ord(t) <= 0xF8FF))             and ss[1]["bbox"][0] - ss[0]["bbox"][2] > 0.15 * ss[0]["size"]:
+        return ss[0]
+    return None
+
+
+BULLET_RE = re.compile(r"^\s*(?:[•●▪■◦○‣∙·\-–—*]|\(?\d{1,3}[.)]|\(?[a-zA-Z][.)])\s")
+
+
+def _join_line(spans):
+    """The text of one line from its spans, with a space where spans have a gap."""
+    out = ""
+    prev = None
+    for sp in spans:
+        t = sp["text"].replace("\xa0", " ")
+        if prev is not None and out and not out.endswith(" ") and not t.startswith(" ") \
+                and sp["bbox"][0] - prev["bbox"][2] > 0.2 * sp["size"]:
+            out += " "
+        out += t
+        prev = sp
+    return out
+
+
+def find_paragraphs(spans, widths=None):
+    """Text blocks, the unit of editing (like Acrobat's and BentoPDF's text boxes).
+
+    Lines join a block when they share a PyMuPDF text block, keep a steady line
+    spacing and size, and no short line, bullet or tab stop ends the block. Every
+    other line is a one-line block; a line with tab stops (a title with its date on
+    the right) is split into one block per column. Sets span["para"]."""
+    lines = {}
+    for sp in spans:
+        if sp.get("ocr") or "blk" not in sp or not sp.get("editable"):
+            continue
+        lines.setdefault((sp["page"], sp["blk"], sp["ln"]), []).append(sp)
+    blocks = {}
+    for (pno, blk, ln), ss in lines.items():
+        ss.sort(key=lambda s: s["bbox"][0])
+        size = max(s["size"] for s in ss)
+        blocks.setdefault((pno, blk), []).append({
+            "spans": ss, "x0": min(s["bbox"][0] for s in ss), "x1": max(s["bbox"][2] for s in ss),
+            "y": ss[0]["origin"][1], "top": min(s["bbox"][1] for s in ss), "bottom": max(s["bbox"][3] for s in ss),
+            "size": size, "text": _join_line(ss)})
+
+    def finish(l):
+        """Bullet and tab-stop facts for a line, once its spans are final."""
+        ss = l["spans"]
+        l["bullet"] = _bullet_span(ss)
+        body = ss[1:] if l["bullet"] else ss
+        # a wide gap inside a line (a title with its date on the right) is a tab stop:
+        # such lines are laid out in columns, not as running text
+        l["tabbed"] = any(b["bbox"][0] - a["bbox"][2] > 3 * l["size"] for a, b in zip(body, body[1:]))
+        l["tx0"] = body[0]["bbox"][0]
+        l["text"] = _join_line(body)
+        return l
+    paras = []
+    for (pno, blk), ls in sorted(blocks.items()):
+        ls.sort(key=lambda l: (l["y"], l["x0"]))
+        merged = []  # PyMuPDF sometimes splits one visual line in two
+        for l in ls:
+            if merged and abs(l["y"] - merged[-1]["y"]) < 0.5 * l["size"]:
+                m = merged[-1]
+                m["spans"] += l["spans"]
+                m["spans"].sort(key=lambda s: s["bbox"][0])
+                m.update(x0=min(m["x0"], l["x0"]), x1=max(m["x1"], l["x1"]), text=_join_line(m["spans"]))
+            else:
+                merged.append(l)
+        ls = [finish(l) for l in merged]
+        gaps = sorted(b["y"] - a["y"] for a, b in zip(ls, ls[1:]))
+        pitch = gaps[len(gaps) // 2] if gaps else 0
+        width = max((l["x1"] - l["x0"] for l in ls), default=0)
+        cur = []
+        for i, l in enumerate(ls):
+            if l["tabbed"]:
+                if cur:
+                    paras.append(cur)
+                cur = []
+                # one block per column of the line
+                body = l["spans"][1:] if l["bullet"] else l["spans"]
+                segs, seg = [], [body[0]]
+                for a, b in zip(body, body[1:]):
+                    if b["bbox"][0] - a["bbox"][2] > 3 * l["size"]:
+                        segs.append(seg)
+                        seg = []
+                    seg.append(b)
+                segs.append(seg)
+                for k, sg in enumerate(segs):
+                    paras.append([{"spans": ([l["bullet"]] if (k == 0 and l["bullet"]) else []) + sg,
+                                   "bullet": l["bullet"] if k == 0 else None, "tabbed": False,
+                                   "x0": sg[0]["bbox"][0] if k else l["x0"], "x1": sg[-1]["bbox"][2], "tx0": sg[0]["bbox"][0],
+                                   "y": l["y"], "top": l["top"], "bottom": l["bottom"], "size": l["size"],
+                                   "text": _join_line(sg), "seg": "last" if (k == len(segs) - 1 and k > 0) else "col"}])
+                continue
+            if cur:
+                prev = cur[-1]
+                gap = l["y"] - prev["y"]
+                new = (gap <= 0 or gap > 1.45 * max(pitch, prev["size"] * 1.05) or abs(l["size"] - prev["size"]) > 0.6
+                       or l["bullet"] or BULLET_RE.match(l["text"])
+                       or (prev["x1"] - prev["x0"] < 0.72 * width and len(cur) >= 1
+                           and l["x0"] <= prev["x0"] + 2 and not prev["text"].rstrip().endswith((",", "-"))))
+                if new:
+                    paras.append(cur)
+                    cur = []
+            cur.append(l)
+        if cur:
+            paras.append(cur)
+    # page margins, for telling centred and right-aligned single lines apart
+    left_of, right_of = {}, {}
+    for ls in paras:
+        for l in ls:
+            pg = l["spans"][0]["page"]
+            left_of[pg] = min(left_of.get(pg, 1e9), l["x0"])
+            right_of[pg] = max(right_of.get(pg, 0), l["x1"])
+    out = []
+    for ls in paras:
+        if not [sp for l in ls for sp in l["spans"] if sp is not ls[0].get("bullet")]:
+            continue
+        pid = len(out)
+        x0 = min(l["x0"] for l in ls)
+        x1 = max(l["x1"] for l in ls)
+        body = ls[:-1]
+        tol = 2.5
+        if len(ls) >= 3 and all(abs(l["x1"] - x1) < tol for l in body) and all(abs(l["x0"] - x0) < tol for l in body[1:]):
+            align = "justify"
+        elif all(abs((l["x0"] + l["x1"]) / 2 - (x0 + x1) / 2) < tol for l in ls) and any(abs(l["x0"] - x0) > tol for l in ls):
+            align = "center"
+        elif all(abs(l["x1"] - x1) < tol for l in ls) and any(abs(l["x0"] - x0) > tol for l in ls):
+            align = "right"
+        else:
+            align = "left"
+        if len(ls) == 1:
+            l, pg = ls[0], ls[0]["spans"][0]["page"]
+            W = (widths or {}).get(pg) if isinstance(widths, dict) else (widths[pg] if widths and pg < len(widths) else None)
+            if l.get("seg") == "last":
+                align = "right"
+            elif W and abs((l["tx0"] + l["x1"]) / 2 - W / 2) < 4 and l["tx0"] > left_of[pg] + 10:
+                align = "center"
+            elif l["tx0"] > (W or 1e9) * 0.45 and abs(l["x1"] - right_of[pg]) < 3:
+                align = "right"
+        gaps = [b["y"] - a["y"] for a, b in zip(ls, ls[1:])] or [round(ls[0]["size"] * 1.2, 2)]
+        text = ""
+        for l in ls:
+            t = l["text"].strip()
+            if text and not text.endswith("-"):
+                text += " "
+            text += t
+        # the line that holds the most text sets the look
+        bullet = ls[0]["bullet"]
+        main = max((sp for l in ls for sp in l["spans"] if sp is not bullet), key=lambda sp: len(sp["text"]))
+        spans_ = [sp["id"] for l in ls for sp in l["spans"] if sp is not bullet]
+        for sid in spans_:
+            spans[sid]["para"] = pid
+        out.append({"id": pid, "page": ls[0]["spans"][0]["page"], "spans": spans_, "text": text,
+                    "line_spans": [[sp["id"] for sp in l["spans"] if sp is not bullet] for l in ls],
+                    "lines": len(ls), "first_x": ls[0]["tx0"], "rest_x": ls[1]["tx0"] if len(ls) > 1 else ls[0]["tx0"], "x1": x1,
+                    "y0": ls[0]["y"], "pitch": sorted(gaps)[len(gaps) // 2], "align": align, "main": main["id"],
+                    "bbox": [round(x0, 2), round(min(l["top"] for l in ls), 2), round(x1, 2), round(max(l["bottom"] for l in ls), 2)]})
+    return out
 
 
 def page_kind(page, text_spans):
@@ -483,6 +651,51 @@ class CodeFont:
         return total * size / 1000
 
 
+def _font_file_xref(doc, font_xref):
+    """The stream holding the font program of a font object (simple or Type0)."""
+    t, v = doc.xref_get_key(font_xref, "DescendantFonts")
+    target = font_xref
+    if t in ("array", "xref"):
+        m = re.search(r"(\d+) 0 R", v if t == "array" else doc.xref_object(int(v.split()[0])))
+        if m:
+            target = int(m.group(1))
+    t, v = doc.xref_get_key(target, "FontDescriptor")
+    if t != "xref":
+        return None
+    fd = int(v.split()[0])
+    for key in ("FontFile2", "FontFile3", "FontFile"):
+        t, v = doc.xref_get_key(fd, key)
+        if t == "xref":
+            return int(v.split()[0])
+    return None
+
+
+def shrink_font(doc, font_xref, font, chars):
+    """Replace an inserted font's program with a copy holding only the letters used.
+    MuPDF's subsetter keeps glyph ids, so the page text needs no change."""
+    try:
+        ff = _font_file_xref(doc, font_xref)
+        if not ff:
+            return
+        buf = font.buffer or open(font.file, "rb").read()
+        tmp = fitz.open()
+        pg = tmp.new_page(width=2000, height=200)
+        pg.insert_font(fontname="SUB", fontbuffer=buf)
+        pg.insert_text((10, 100), "".join(sorted(set(chars) | {" "})), fontname="SUB", fontsize=10)
+        tmp.subset_fonts()
+        txr = next((f[0] for f in pg.get_fonts(full=True) if f[4] == "SUB"), None) or             next((f[0] for f in tmp[0].get_fonts(full=True)), None)
+        tff = _font_file_xref(tmp, txr) if txr else None
+        if not tff:
+            return
+        small = tmp.xref_stream(tff)
+        fitz.Font(fontbuffer=small)  # must still load; letters are looked up by glyph id, which is kept
+        if small and len(small) < len(doc.xref_stream(ff)):
+            doc.update_stream(ff, small)
+        tmp.close()
+    except Exception as ex:
+        print(f"Could not shrink an added font: {ex}", flush=True)
+
+
 def glyph_ink(doc, font_xref, codes):
     """For each character code, whether drawing it with this font object leaves ink.
 
@@ -691,6 +904,8 @@ def _font_resource(doc, page, font_xref):
 
 def edit_page(state, e):
     """Page an edit is on: its span's page, or the page text was added to."""
+    if e.get("para") is not None:
+        return state["paras"][e["para"]]["page"]
     return e["page"] if (e.get("add") or e.get("obj")) else state["spans"][e["span"]]["page"]
 
 
@@ -755,20 +970,46 @@ def build(state):
     for e in state["edits"].values():
         by_page.setdefault(edit_page(state, e), []).append(e)
     boxes = {}
+    inserted = {}  # font xref -> (font, letters drawn with it): shrunk after the build
     for pno, edits in by_page.items():
         page = doc[pno]
         objs = [e for e in edits if e.get("obj")]
-        edits = [e for e in edits if not e.get("obj")]
+        paras = [e for e in edits if e.get("para") is not None]
+        edits = [e for e in edits if not e.get("obj") and e.get("para") is None]
         ocr_jobs = [(state["spans"][e["span"]], e) for e in edits
                     if not e.get("add") and state["spans"][e["span"]].get("ocr")]
         if ocr_jobs:
             import ocr
             ocr.apply_edits(doc, page, ocr_jobs)
         edits = [e for e in edits if e.get("add") or not state["spans"][e["span"]].get("ocr")]
-        if not edits:
+        if not edits and not paras:
             draw_objects(page, objs, state)
             continue
         jobs, redact = [], False
+        para_jobs = []
+        run_fonts = {}
+
+        def font_for(r, k=1.0):
+            """Fonts, size and colour for a styled run (its source span's look plus overrides)."""
+            src = r.get("src")
+            src = src if isinstance(src, int) and 0 <= src < len(state["spans"]) else None
+            key = (src, r.get("bold"), r.get("italic"))
+            if key not in run_fonts:
+                sp = styled(state["spans"][src if src is not None else 0], {"bold": r.get("bold"), "italic": r.get("italic")})
+                run_fonts[key] = (font_candidates(doc, page, sp, cache), sp)
+            cands, sp = run_fonts[key]
+            size = float(r.get("size") or state["spans"][src if src is not None else 0]["size"]) * k
+            c = r["color"] if r.get("color") is not None else sp["color"]
+            return cands, size, ((c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255)
+
+        for e in paras:
+            pa = state["paras"][e["para"]]
+            for r in block_runs(state, pa, e):  # fonts are read before the old text is removed
+                font_for(r)
+            para_jobs.append((pa, e))
+            for sid in pa["spans"]:
+                page.add_redact_annot(fitz.Rect(state["spans"][sid]["redact"]), fill=False, cross_out=False)
+                redact = True
         for e in edits:
             orig = added_span(state, e) if e.get("add") else state["spans"][e["span"]]
             sp = styled(orig, e)
@@ -803,6 +1044,33 @@ def build(state):
             doc.xref_set_key(page.xref, "Contents", "[" + " ".join(refs + [f"{xref} 0 R"]) + "]")
             raw_ops.clear()
 
+        def put(runs, x, y, size, color):
+            """Draw font runs from (x, y): the PDF's own font as raw codes, others as text."""
+            for c, t in runs:
+                if isinstance(c, CodeFont):
+                    res = _font_resource(doc, page, c.xref)
+                    p = fitz.Point(x, y) * to_pdf
+                    raw_ops.append(
+                        f"BT /{res} {size:g} Tf {color[0]:.4f} {color[1]:.4f} {color[2]:.4f} rg "
+                        f"1 0 0 1 {p.x:.3f} {p.y:.3f} Tm <{c.encode(t).hex()}> Tj ET")
+                else:
+                    flush_raw()
+                    xr = None
+                    if c.buffer:
+                        xr = page.insert_font(fontname=c.fontname, fontbuffer=c.buffer)
+                    elif c.file:
+                        xr = page.insert_font(fontname=c.fontname, fontfile=c.file)
+                    if xr:
+                        inserted.setdefault(xr, (c, set()))[1].update(t)
+                    # Word by word: re-embedded fonts often map the space glyph to
+                    # U+00A0, so copied text would carry non-breaking spaces.
+                    wx = x
+                    for word in re.split(r"( +)", t):
+                        if word and not word.isspace():
+                            page.insert_text((wx, y), word, fontname=c.fontname, fontsize=size, color=color)
+                        wx += c.width(word, size)
+                x += c.width(t, size)
+
         for sp, e, runs in jobs:
             if not e["text"]:
                 continue
@@ -822,35 +1090,21 @@ def build(state):
             color = ((rgb >> 16 & 255) / 255, (rgb >> 8 & 255) / 255, (rgb & 255) / 255)
             if e.get("add"):
                 boxes[e["key"]] = [round(x, 2), round(y - size * 0.95, 2), round(x + width, 2), round(y + size * 0.25, 2)]
-            for c, t in runs:
-                if isinstance(c, CodeFont):
-                    res = _font_resource(doc, page, c.xref)
-                    p = fitz.Point(x, y) * to_pdf
-                    raw_ops.append(
-                        f"BT /{res} {size:g} Tf {color[0]:.4f} {color[1]:.4f} {color[2]:.4f} rg "
-                        f"1 0 0 1 {p.x:.3f} {p.y:.3f} Tm <{c.encode(t).hex()}> Tj ET")
-                else:
-                    flush_raw()
-                    if c.buffer:
-                        page.insert_font(fontname=c.fontname, fontbuffer=c.buffer)
-                    elif c.file:
-                        page.insert_font(fontname=c.fontname, fontfile=c.file)
-                    # Word by word: re-embedded fonts often map the space glyph to
-                    # U+00A0, so copied text would carry non-breaking spaces.
-                    wx = x
-                    for word in re.split(r"( +)", t):
-                        if word and not word.isspace():
-                            page.insert_text((wx, y), word, fontname=c.fontname, fontsize=size, color=color)
-                        wx += c.width(word, size)
-                x += c.width(t, size)
+            put(runs, x, y, size, color)
+        for pa, e in para_jobs:
+            box = None
+            for x, y, fr, size, rgb in layout_paragraph(state, pa, e, font_for):
+                put(fr, x, y, size, rgb)
+                r = [x, y - size * 0.95, x + sum(c.width(t, size) for c, t in fr), y + size * 0.25]
+                box = r if box is None else [min(box[0], r[0]), min(box[1], r[1]), max(box[2], r[2]), max(box[3], r[3])]
+            boxes[e["key"]] = [round(v, 2) for v in box] if box else None
         flush_raw()
         draw_objects(page, objs, state)
-    if state["edits"]:
-        # Installed fonts are embedded whole (~1 MB for Arial); keep only the glyphs used.
-        try:
-            doc.subset_fonts()
-        except Exception:
-            pass
+    # Installed fonts are embedded whole (~1 MB for Arial): keep only the letters used.
+    # Only the fonts added here are shrunk; subsetting the whole file also re-cut the
+    # PDF's own (already subset) fonts and dropped letters from untouched lines.
+    for xr, (c, chars) in inserted.items():
+        shrink_font(doc, xr, c, chars)
     data = doc.tobytes(garbage=3, deflate=True)
     doc.close()
     state["boxes"] = boxes
@@ -858,6 +1112,119 @@ def build(state):
     if state.get("view"):
         state["view"].close()
     state["view"] = fitz.open("pdf", data)
+
+def block_runs(state, pa, e):
+    """The styled runs of an edited block: [{text, src, bold?, italic?, color?, size?}]."""
+    runs = e.get("runs") or [{"text": e.get("text", ""), "src": pa["main"]}]
+    block = {k: e[k] for k in ("bold", "italic", "color", "size") if e.get(k) is not None}
+    return [dict(block, **{k: v for k, v in r.items() if v is not None}) for r in runs]
+
+
+def layout_paragraph(state, pa, e, font_for):
+    """Lay out an edited text block, like a word processor: words wrap to the block's
+    width (multi-line blocks; one-line blocks grow instead), each piece of text in the
+    font of the span it came from. Returns [(x, y, font runs, size, rgb)].
+
+    The first line keeps its indent, later lines start where the old second line did
+    (bullets keep their hanging indent); line breaks typed by the user are kept. With
+    "Save current layout" on, sizes shrink (to 70% at most) to keep the line count."""
+    mode = e.get("font", "auto")
+    dx, dy = float(e.get("dx") or 0), float(e.get("dy") or 0)
+    first_x, rest_x, right = pa["first_x"] + dx, pa["rest_x"] + dx, pa["x1"] + dx
+    align = e.get("align") or pa["align"]
+    wrap_lines = pa["lines"] > 1
+    base = max(state["spans"][sid]["size"] for sid in pa["spans"])
+    runs = block_runs(state, pa, e)
+
+    # words made of pieces: a word can mix styles ("bold" + "face")
+    words, cur = [], []
+    for r in runs:
+        for part in re.split(r"(\n| +)", r.get("text") or ""):
+            if part == "":
+                continue
+            if part == "\n" or part.startswith(" "):
+                if cur:
+                    words.append(cur)
+                    cur = []
+                if part == "\n":
+                    words.append("\n")
+                continue
+            cur.append((part, r))
+    if cur:
+        words.append(cur)
+
+    def measure(k):
+        out = []
+        for w in words:
+            if w == "\n":
+                out.append(w)
+                continue
+            pieces, width = [], 0.0
+            for text, r in w:
+                cands, size, rgb = font_for(r, k)
+                fr = plan_runs(cands, text, mode)[0]
+                ww = sum(c.width(t, size) for c, t in fr)
+                pieces.append((fr, size, rgb, ww))
+                width += ww
+            cands, size, _ = font_for(w[-1][1], k)
+            space = sum(c.width(t, size) for c, t in plan_runs(cands, " ", mode)[0]) or size * 0.25
+            out.append((pieces, width, space))
+        return out
+
+    def wrap(k):
+        mw = measure(k)
+        lines, line, lw, first = [], [], 0.0, True
+        for w in mw:
+            if w == "\n":
+                lines.append((line, True, first))
+                line, lw, first = [], 0.0, True
+                continue
+            pieces, width, space = w
+            start = first_x if first and not lines or (first and lines and lines[-1][1]) else rest_x
+            start = first_x if first else rest_x
+            limit = right - start
+            gap = line[-1][2] if line else 0
+            if wrap_lines and line and lw + gap + width > limit + 0.5:
+                lines.append((line, False, first))
+                line, lw, first = [], 0.0, False
+                gap = 0
+            line.append(w)
+            lw += gap + width
+        lines.append((line, True, first))
+        return lines
+
+    k = 1.0
+    lines = wrap(k)
+    if state.get("fit") and wrap_lines:
+        while len(lines) > pa["lines"] and k > 0.7:
+            k -= 0.02
+            lines = wrap(k)
+    sizes = [pc[1] for line, _, _ in lines for w in line for pc in w[0]] or [base * k]
+    pitch = pa["pitch"] * max(sizes) / base if pa["lines"] > 1 else max(sizes) * 1.2
+    placed, y = [], pa["y0"] + dy
+    for line, last, first in lines:
+        x0 = first_x if first else rest_x
+        if line:
+            widths = sum(w[1] for w in line)
+            natural = widths + sum(w[2] for w in line[:-1])
+            room = right - x0
+            if align == "right":
+                x = (right if wrap_lines else pa["x1"] + dx) - natural
+            elif align == "center":
+                x = x0 + (room - natural) / 2 if wrap_lines else (pa["first_x"] + pa["x1"]) / 2 + dx - natural / 2
+            else:
+                x = x0
+            stretch = (room - widths - sum(w[2] for w in line[:-1])) / (len(line) - 1) \
+                if align == "justify" and not last and len(line) > 1 and wrap_lines else 0
+            for i, (pieces, width, space) in enumerate(line):
+                px = x
+                for fr, size, rgb, ww in pieces:
+                    placed.append((px, y, fr, size, rgb))
+                    px += ww
+                x += width + space + stretch
+        y += pitch
+    return placed
+
 
 def span_room(state, sp):
     """How wide a line may get before it runs into the next text on the same line
@@ -997,10 +1364,11 @@ def make_state(name, data, password=None, spans=None, edits=None, images=None, f
         unlocked = True
     if spans is None:
         spans = extract_spans(doc)
+    paras = find_paragraphs(spans, [pg.rect.width for pg in doc])
     st = {
         "name": name, "orig": data, "spans": spans, "edits": {}, "lock": threading.Lock(),
         "check_doc": doc, "check_cache": {}, "view": None, "unlocked": unlocked,
-        "history": [], "future": [], "images": dict(images or {}), "fit": bool(fit),
+        "history": [], "future": [], "images": dict(images or {}), "fit": bool(fit), "paras": paras,
     }
     if edits:
         st["edits"] = {str(e.get("key", e.get("span"))): e for e in edits}
@@ -1022,7 +1390,7 @@ def payload(doc_id, st, **extra):
     meta["toc"] = tools.toc_text(st["view"])
     out = {"id": doc_id, "name": st["name"],
            "pages": [{"w": p.rect.width, "h": p.rect.height} for p in doc],
-           "spans": st["spans"], "fonts": font_table(doc, st["spans"]),
+           "spans": st["spans"], "paras": st.get("paras", []), "fonts": font_table(doc, st["spans"]),
            "warning": diagnose(doc, st["spans"]), "meta": meta, **live(st),
            "edits": list(st["edits"].values()), "unlocked": st.get("unlocked"),
            "can_undo": bool(st["history"]), "can_redo": bool(st["future"]),
@@ -1526,7 +1894,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"nothing": True})
             if u.path == "/api/check":
                 style = clean_style(body)
-                if body.get("add"):
+                if body.get("para") is not None:
+                    sp = st["spans"][st["paras"][int(body["para"])]["main"]]
+                    body = dict(body, text=" ".join((body.get("text") or "").split()))
+                elif body.get("add"):
                     sp = added_span(st, clean_add(st, body))
                 else:
                     sp = st["spans"][int(body["span"])]
@@ -1549,6 +1920,33 @@ class Handler(BaseHTTPRequestHandler):
                         rec = clean_obj(st, e)
                         edits[rec["key"]] = rec
                         continue
+                    if e.get("para") is not None:
+                        pid = int(e["para"])
+                        if not 0 <= pid < len(st.get("paras", [])):
+                            continue
+                        font = e.get("font", "auto")
+                        runs = []
+                        for r in (e.get("runs") or [])[:600]:
+                            src = r.get("src")
+                            rr = {"text": str(r.get("text", ""))[:5000],
+                                  "src": int(src) if isinstance(src, int) and 0 <= src < len(st["spans"]) else st["paras"][pid]["main"]}
+                            rr.update(clean_style(r))
+                            runs.append(rr)
+                        rec = {"key": f"p{pid}", "para": pid, "font": font,
+                               "text": "".join(r["text"] for r in runs) if runs else str(e.get("text", "")),
+                               "match": 0, "align": e.get("align") if e.get("align") in ("left", "center", "right", "justify") else None,
+                               **clean_style(e)}
+                        if runs:
+                            rec["runs"] = runs
+                        for k in ("dx", "dy"):
+                            try:
+                                v = max(-3000.0, min(3000.0, float(e.get(k) or 0)))
+                            except (TypeError, ValueError):
+                                v = 0.0
+                            if v:
+                                rec[k] = round(v, 2)
+                        edits[rec["key"]] = rec
+                        continue
                     font = e.get("font", "auto")
                     rec = {"text": e.get("text", ""), "font": font,
                            "match": int(font[1:]) if re.fullmatch(r"m\d+", font) else 0, **clean_style(e)}
@@ -1569,6 +1967,9 @@ class Handler(BaseHTTPRequestHandler):
                             if v:
                                 rec[k] = round(v, 2)
                     edits[rec["key"]] = rec
+                # a paragraph edit replaces edits of the lines inside it
+                covered = {sid for r in edits.values() if r.get("para") is not None for sid in st["paras"][r["para"]]["spans"]}
+                edits = {k: r for k, r in edits.items() if r.get("span") not in covered}
                 with st["lock"]:
                     fit = bool(body.get("fit"))
                     if fit != bool(st.get("fit")):

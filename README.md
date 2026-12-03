@@ -18,7 +18,7 @@ You need Python 3.10 or newer. Reading scanned pages uses the OCR engine built i
 
 ## What it does
 
-- **Edit text** in the PDF's own font. Pica finds the font the file was set in, or the closest match by letter shape for scans and text saved as shapes. Change size, bold, italic and colour, or add new text anywhere in the look of the nearest line.
+- **Edit text** in the PDF's own font. Pica finds the font the file was set in, or the closest match by letter shape for scans and text saved as shapes. Change size, bold, italic and colour, or add new text anywhere in the look of the nearest line. Click any block of text and type in place, as in Acrobat: words wrap live within the block, indents and alignment (justified too) stay, and bold, italic or coloured words inside it keep their own font.
 - **Forms:** fill in form fields, draw new ones (text, multi-line, tick box, dropdown, list), or let Pica find the blanks and turn them into fields.
 - **Markup:** highlight, underline, strike out, notes, pen, boxes, circles and arrows.
 - **Sign:** signatures, initials, text blocks (name, title, address) and letterheads, saved on this computer for next time.

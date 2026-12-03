@@ -215,6 +215,35 @@
   .seg button.on { background: var(--ink); color: var(--paper); }
   select { height: 32px; border: 1px solid var(--line); border-radius: 0; padding: 0 8px; background: var(--paper); font-size: 13px; }
   #fontMode { max-width: 232px; }
+  /* text blocks: dashed outlines; a clicked block becomes an editable box in place */
+  .blk { position: absolute; z-index: 3; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: text;
+         outline: 1px dashed rgba(10, 10, 10, .22); outline-offset: 1px; touch-action: none; }
+  .blk:hover, .blk:focus-visible { outline: 1.5px solid #e3000f; background: rgba(227, 0, 15, .05); }
+  .blk.edited { outline-color: rgba(227, 0, 15, .5); }
+  .blk.removed { outline-style: dotted; }
+  .blk.dragging { opacity: .7; z-index: 9; }
+  .span.inblk { pointer-events: none; }
+  .span.inblk:not(.found):not(.date) { background: none !important; box-shadow: none !important; outline: none !important; }
+  body[data-mode=markup] .blk, body[data-mode=fields] .blk, body.placing .blk { pointer-events: none; }
+  .blk-edit { position: absolute; z-index: 12; box-sizing: content-box; margin: 0; background: #fff; outline: 1.5px solid #e3000f;
+              outline-offset: 2px; white-space: pre-wrap; overflow-wrap: break-word; cursor: text; font-kerning: normal; }
+  .blk-edit.oneline { white-space: pre; }
+  .blk-edit:focus { outline: 2px solid #e3000f; }
+  #blkBar { position: fixed; z-index: 13; display: none; align-items: center; gap: 6px; padding: 6px 8px; background: var(--paper);
+            border: 1px solid var(--line); box-shadow: 0 10px 28px rgba(0, 0, 0, .18); }
+  #blkBar.open { display: flex; }
+  #blkBar .num { width: 60px; height: 30px; padding: 0 4px; border: 1px solid var(--line); background: var(--paper); border-radius: 0; font-size: 13px; }
+  #blkBar input[type=color] { width: 30px; height: 30px; padding: 2px; border: 1px solid var(--line); background: var(--paper); border-radius: 0; }
+  #bbStyle button[data-c=bold] { font-weight: 700; } #bbStyle button[data-c=italic] { font-style: italic; }
+  #bbStyle button { min-width: 28px; }
+  #blkBar .sep { width: 1px; height: 22px; background: var(--line); }
+  #editor.para { width: 540px; }
+  #newPara { width: 100%; min-height: 120px; padding: 8px 2px; border: 0; border-bottom: 2px solid var(--ink); background: transparent;
+             font-size: 15px; line-height: 22px; resize: vertical; border-radius: 0; }
+  #newPara:focus { outline: none; border-bottom-color: var(--red); }
+  #paraRow { margin-top: 8px; }
+  #paraRow .meta { padding: 0; }
+  .span.in-para { display: none; }
   #editor .num { width: 64px; height: 28px; padding: 0 4px; border: 1px solid var(--line); background: var(--paper); border-radius: 0;
                  font-size: 13px; font-variant-numeric: tabular-nums; }
   #editor .num:focus { outline: none; border-color: var(--ink); }
@@ -618,12 +647,18 @@
 <div id="editor" role="dialog" aria-label="Edit text">
   <div class="orig" id="origText"></div>
   <input type="text" id="newText" spellcheck="false" autocomplete="off" />
+  <textarea id="newPara" spellcheck="true" hidden aria-label="Paragraph text"></textarea>
+  <div class="row" id="paraRow" hidden>
+    <button class="btn small" id="paraBtn" title="Edit every line of this paragraph at once; the text wraps to the paragraph's width (or double-click a line)">Edit paragraph</button>
+    <span class="meta" id="paraNote"></span>
+  </div>
   <div class="row">
     <label>Keep</label>
     <div class="seg" id="alignSeg">
       <button data-a="left" title="New text starts where the old text started">Left edge</button>
       <button data-a="center">Center</button>
       <button data-a="right" title="New text ends where the old text ended">Right edge</button>
+      <button data-a="justify" title="Lines fill the whole width" hidden>Justify</button>
     </div>
     <label for="fontMode">Font</label>
     <select id="fontMode"></select>
@@ -641,6 +676,16 @@
     <button class="btn small" id="cancel">Cancel</button>
     <button class="btn small primary" id="apply">Apply</button>
   </div>
+</div>
+<div id="blkBar" role="toolbar" aria-label="Text box">
+  <input type="number" id="bbSize" class="num" min="4" max="200" step="0.5" title="Size in points (whole box)" aria-label="Size in points" />
+  <div class="seg" id="bbStyle"><button type="button" data-c="bold" title="Bold (Ctrl+B)">B</button><button type="button" data-c="italic" title="Italic (Ctrl+I)">I</button></div>
+  <input type="color" id="bbColor" title="Colour of the selected text" aria-label="Text colour" />
+  <div class="seg" id="bbAlign"><button type="button" data-a="left">Left</button><button type="button" data-a="center">Centre</button><button type="button" data-a="right">Right</button><button type="button" data-a="justify">Justify</button></div>
+  <span class="sep"></span>
+  <button type="button" class="ib" id="bbRevert" title="Put this text back as it was in the file">Undo edits</button>
+  <button type="button" class="ib" id="bbDelete" title="Remove this text from the page">Delete</button>
+  <button type="button" class="btn small primary" id="bbDone" title="Done (Ctrl+Enter)">Done</button>
 </div>
 <div id="fieldEd" role="dialog" aria-label="Form field">
   <div class="orig" id="feTitle"></div>
@@ -842,15 +887,27 @@ function addSpan(key) {
   return { id: key, add: true, page: e.page, x: e.x, y: e.y, like: e.like ?? null, text: '', editable: true, ocr: false, align: 'left',
            font: like ? like.font : 'Helvetica', size: like ? like.size : 11, flags: like ? like.flags : 0, color: like ? like.color : 0 };
 }
+// A whole paragraph, edited as one: its lines wrap again to the paragraph's width.
+function paraSpan(pid) {
+  const pa = doc.paras[pid], m = doc.spans[pa.main];
+  return { id: 'p' + pid, para: pid, isPara: true, page: pa.page, text: pa.text, lines: pa.lines, editable: true, ocr: false,
+           align: pa.align, font: m.font, size: m.size, flags: m.flags, color: m.color };
+}
 function drawAdds() {
   document.querySelectorAll('.span.added').forEach((b) => b.remove());
+  // lines of an edited paragraph are hidden; the paragraph gets one box
+  const covered = new Set();
+  for (const e of Object.values(edits)) if (e.para != null && doc.paras[e.para]) doc.paras[e.para].spans.forEach((id) => covered.add(String(id)));
+  document.querySelectorAll('#pages .span[data-id]').forEach((b) => b.classList.toggle('in-para', covered.has(b.dataset.id)));
   for (const [key, r] of Object.entries(doc.boxes || {})) {
-    const e = edits[key]; if (!e) continue;
-    const el = document.querySelector(`.page[data-page="${e.page}"]`); if (!el) continue;
-    const p = doc.pages[e.page], b = document.createElement('button');
-    b.className = 'span added'; b.dataset.id = key; b.title = 'Added text · click to change';
+    const e = edits[key]; if (!e || e.para != null || !r) continue;
+    const pg = e.page;
+    const el = document.querySelector(`.page[data-page="${pg}"]`); if (!el) continue;
+    const p = doc.pages[pg], b = document.createElement('button');
+    b.className = 'span added'; b.dataset.id = key;
+    b.title = e.para != null ? 'Edited paragraph · click to change, drag to move' : 'Added text · click to change';
     Object.assign(b.style, { left: `${r[0] / p.w * 100}%`, top: `${r[1] / p.h * 100}%`, width: `${(r[2] - r[0]) / p.w * 100}%`, height: `${(r[3] - r[1]) / p.h * 100}%` });
-    b.addEventListener('click', (ev) => { ev.stopPropagation(); openEditor(addSpan(key), b); });
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); openEditor(e.para != null ? paraSpan(e.para) : addSpan(key), b); });
     el.appendChild(b);
   }
 }
@@ -879,10 +936,13 @@ function renderSide() {
       ul.appendChild(li);
       continue;
     }
-    const s = e.add ? addSpan(key) : doc.spans[e.span];
+    const s = e.para != null ? paraSpan(e.para) : e.add ? addSpan(key) : doc.spans[e.span];
     const li = document.createElement('li');
     li.className = 'click';
-    li.innerHTML = e.add
+    const short = (t) => (t.length > 140 ? t.slice(0, 140) + '…' : t);
+    li.innerHTML = e.para != null
+      ? `<div class="edit-row"><div class="txt"><em class="meta">Paragraph</em><br>${esc(short(e.text)) || '<em class="meta">(removed)</em>'}<div class="meta">Page ${s.page + 1}</div></div><button class="x" title="Undo this edit" aria-label="Undo this edit">×</button></div>`
+      : e.add
       ? `<div class="edit-row"><div class="txt"><em class="meta">Added</em><br>${esc(e.text)}<div class="meta">Page ${e.page + 1}</div></div><button class="x" title="Remove this text" aria-label="Remove this text">×</button></div>`
       : `<div class="edit-row"><div class="txt"><s>${esc(s.text)}</s><br>${esc(e.text) || '<em class="meta">(removed)</em>'}<div class="meta">Page ${s.page + 1}</div></div><button class="x" title="Undo this edit" aria-label="Undo this edit">×</button></div>`;
     li.addEventListener('click', () => jumpTo(s));
@@ -921,7 +981,7 @@ function renderSide() {
 
 function jumpTo(s) {
   const b = document.querySelector(`.span[data-id="${s.id}"]`);
-  if (!b && s.add) return document.querySelector(`.page[data-page="${s.page}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (!b && (s.add || s.isPara)) return document.querySelector(`.page[data-page="${s.page}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   if (!b) return;
   b.scrollIntoView({ block: 'center', behavior: 'smooth' });
   setTimeout(() => openEditor(s, b), 400);
@@ -936,19 +996,31 @@ function openEditor(s, anchor) {
   document.querySelectorAll('.span.active').forEach((x) => x.classList.remove('active'));
   anchor.classList.add('active');
   const e = edits[s.id];
-  $('#origText').textContent = s.add
+  const isPara = !!s.isPara;
+  $('#editor').classList.toggle('para', isPara);
+  $('#newText').hidden = isPara; $('#newPara').hidden = !isPara;
+  const pa = !isPara && !s.add && doc.spans[s.id] && doc.spans[s.id].para != null ? doc.paras[doc.spans[s.id].para] : null;
+  $('#paraRow').hidden = !pa;
+  if (pa) $('#paraNote').textContent = `This line is part of a ${pa.lines}-line paragraph. Tip: double-click a line to edit its paragraph.`;
+  $('#alignSeg').querySelector('[data-a=justify]').hidden = !isPara;
+  $('#alignSeg').previousElementSibling.textContent = isPara ? 'Align' : 'Keep';
+  $('#origText').textContent = isPara
+    ? `Paragraph, ${s.lines} lines   ·   ${s.font}, ${s.size}pt   ·   Enter starts a new line, Ctrl+Enter applies`
+    : s.add
     ? `New text   ·   set like ${s.font}, ${s.size}pt${s.like != null ? ' (the nearest line)' : ''}`
     : s.ocr
     ? `Read by OCR: ${s.text}   ·   looks like ${s.font}, ${s.size}pt`
     : `Original: ${s.text}   ·   ${s.font}, ${s.size}pt`;
   $('#newText').value = e ? e.text : s.text;
-  align = e ? e.align : s.align;
+  $('#newPara').value = isPara ? (e ? e.text : s.text) : '';
+  align = (e && e.align) || s.align;
   const fm = $('#fontMode');
   fm.innerHTML = '';
   fm.dataset.want = e ? e.font : (s.ocr ? 'm0' : 'auto');
   $('#revert').hidden = !e;
-  $('#revert').textContent = s.add ? 'Remove this text' : 'Undo this edit';
+  $('#revert').textContent = s.add ? 'Remove this text' : isPara ? 'Undo paragraph edit' : 'Undo this edit';
   $('#delText').hidden = !!s.add || (e && e.text === '');
+  $('#delText').textContent = isPara ? 'Delete paragraph' : 'Delete text';
   $('#alignSeg').hidden = !!s.add; $('#alignSeg').previousElementSibling.hidden = !!s.add;
   setStyleUI(s, e);
   setAlign(align);
@@ -960,9 +1032,10 @@ function openEditor(s, anchor) {
   let top = r.bottom + 10;
   if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 10);
   ed.style.left = left + 'px'; ed.style.top = top + 'px';
-  const inp = $('#newText'); inp.focus(); inp.select();
+  const inp = isPara ? $('#newPara') : $('#newText'); inp.focus(); if (!isPara) inp.select();
   check();
 }
+const getText = () => (current && current.isPara ? $('#newPara').value.replace(/\r/g, '') : $('#newText').value);
 
 // Size, weight and colour: shown as the span has them, sent only when changed.
 function spanStyle(s) {
@@ -990,7 +1063,10 @@ function readStyle(s) {
   document.querySelectorAll('#fsStyle button').forEach((b) => { const on = b.classList.contains('on'); if (on !== base[b.dataset.s]) out[b.dataset.s] = on; });
   return out;
 }
-function addInfo(s) { return s.add ? { add: s.id.slice(1), page: s.page, x: s.x, y: s.y, like: s.like } : {}; }
+function addInfo(s) {
+  if (s.isPara) return { para: s.para };
+  return s.add ? { add: s.id.slice(1), page: s.page, x: s.x, y: s.y, like: s.like } : {};
+}
 
 function closeEditor() {
   document.querySelectorAll('.span.added.pending').forEach((b) => b.remove());
@@ -1011,7 +1087,7 @@ function check() {
     const s = current;
     const fm = $('#fontMode');
     try {
-      const j = await api('/api/check', { id: doc.id, span: s.add ? null : s.id, text: $('#newText').value, font: fm.value || fm.dataset.want, ...readStyle(s), ...addInfo(s) });
+      const j = await api('/api/check', { id: doc.id, span: s.add || s.isPara ? null : s.id, text: getText(), font: fm.value || fm.dataset.want, ...readStyle(s), ...addInfo(s) });
       if (current !== s) return;
       if (!fm.options.length) {
         fm.innerHTML = j.choices.map((c) => `<option value="${esc(c.value)}">${esc(c.label)}</option>`).join('');
@@ -1019,7 +1095,7 @@ function check() {
         if (!fm.value) fm.selectedIndex = 0;
       }
       const info = $('#fontInfo');
-      if (!$('#newText').value) { info.innerHTML = '<span class="warn">Empty: the text will be removed.</span>'; return; }
+      if (!getText().trim()) { info.innerHTML = '<span class="warn">Empty: the text will be removed.</span>'; return; }
       const exact = j.fonts.every((f) => f.exact);
       const head = j.missing
         ? `<span class="bad">No font has: ${esc(j.missing)}</span>`
@@ -1029,7 +1105,7 @@ function check() {
       const lines = j.fonts.map((f) => `<li>${esc(f.label)}${j.fonts.length > 1 && f.chars ? ` <span class="meta">for ${esc(f.chars)}</span>` : ''}</li>`).join('');
       const dw = j.width_new - j.width_old;
       const width = Math.abs(dw) < 0.5 ? 'Same width as before.' : `${Math.abs(dw).toFixed(1)}pt ${dw > 0 ? 'wider' : 'narrower'} than before.`;
-      info.innerHTML = `${head}<ul>${lines}</ul>${s.add ? '' : `<div class="meta" style="margin-top:4px">${width}</div>`}`;
+      info.innerHTML = `${head}<ul>${lines}</ul>${s.add || s.isPara ? '' : `<div class="meta" style="margin-top:4px">${width}</div>`}`;
     } catch (e) { $('#fontInfo').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
   }, 120);
 }
@@ -1049,9 +1125,21 @@ async function commit() {
 
 function apply() {
   if (!current) return;
-  const s = current, text = $('#newText').value;
+  const s = current, text = getText();
   const font = $('#fontMode').value || $('#fontMode').dataset.want;
   const style = readStyle(s);
+  if (s.isPara) {
+    const prev = edits[s.id] || {};
+    const moved = prev.dx || prev.dy ? { dx: prev.dx, dy: prev.dy } : {};
+    const same = text.trim() === s.text.trim() && align === s.align && (font === 'auto' || font === 'm0') && !Object.keys(style).length && !moved.dx && !moved.dy;
+    if (same) delete edits[s.id];
+    else {
+      edits[s.id] = { para: s.para, text, align, font, ...style, ...moved };
+      doc.paras[s.para].spans.forEach((id) => delete edits[id]);  // the paragraph edit replaces line edits
+    }
+    window.picaLabel = 'paragraph edit';
+    closeEditor(); commit(); return;
+  }
   if (s.add) {
     if (!text.trim()) { const had = s.id in edits; delete edits[s.id]; closeEditor(); if (had) commit(); return; }
     edits[s.id] = { ...addInfo(s), text, align: 'left', font, ...style };
@@ -1066,6 +1154,19 @@ function apply() {
 }
 
 $('#newText').addEventListener('input', check);
+$('#newPara').addEventListener('input', check);
+$('#newPara').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); apply(); } });
+// Double-click a line: edit its whole paragraph.
+$('#pages').addEventListener('dblclick', (e) => {
+  const b = e.target.closest('.span'); if (!b || !doc) return;
+  const sp = doc.spans[b.dataset.id];
+  if (sp && sp.para != null && doc.paras[sp.para]) { e.preventDefault(); closeEditor(); openEditor(paraSpan(sp.para), b); }
+});
+$('#paraBtn').addEventListener('click', () => {
+  if (!current || current.isPara || doc.spans[current.id]?.para == null) return;
+  const pid = doc.spans[current.id].para, anchor = document.querySelector(`.span[data-id="${current.id}"]`);
+  closeEditor(); openEditor(paraSpan(pid), anchor);
+});
 $('#fontMode').addEventListener('change', check);
 $('#fsSize').addEventListener('input', check);
 $('#fsColor').addEventListener('input', check);
@@ -1076,6 +1177,12 @@ $('#cancel').addEventListener('click', closeEditor);
 $('#revert').addEventListener('click', () => { if (current) { delete edits[current.id]; closeEditor(); commit(); } });
 $('#delText').addEventListener('click', () => {
   if (!current || current.add) return;
+  if (current.isPara) {
+    const s = current;
+    edits[s.id] = { para: s.para, text: '', align: s.align, font: 'auto' };
+    doc.paras[s.para].spans.forEach((id) => delete edits[id]);
+    window.picaLabel = 'paragraph deletion'; closeEditor(); commit(); return;
+  }
   const s = current, prev = edits[s.id] || {};
   edits[s.id] = { ...prev, span: s.id, text: '', align: prev.align || s.align, font: prev.font || (s.ocr ? 'm0' : 'auto') };
   window.picaLabel = 'text deletion'; closeEditor(); commit();
@@ -1116,7 +1223,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     const m = {};
     for (const e of list || []) {
       const { match, key, ...rest } = e;
-      if (e.obj) m[key] = rest; else if (e.add) m[key] = { ...rest, add: key.slice(1) }; else m[e.span] = rest;
+      if (e.obj || e.para != null) m[key] = rest; else if (e.add) m[key] = { ...rest, add: key.slice(1) }; else m[e.span] = rest;
     }
     return m;
   }
@@ -1127,6 +1234,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     // pending page changes, and bring back the other file's if it had any.
     const switching = !doc || doc.id !== j.id;
     if (switching) {
+      if (BE) finishEdit(true);
       if (S.mode) setMode(null);
       stashDoc();
       const keep = DS[j.id] || {};
@@ -1366,6 +1474,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   // ------------------------------------------------------------ views
   function setView(v) {
     if (!['edit', 'pages', 'tools'].includes(v)) return;
+    if (typeof finishEdit === 'function') finishEdit(true);
     if (v !== 'edit' && S.mode) setMode(null);
     S.view = v;
     document.querySelectorAll('.views button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
@@ -1985,7 +2094,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   document.querySelectorAll('#mbMark .sw').forEach((b) => (b.onclick = () => pickColor(b.dataset.c)));
 
   // Form fields, markup and the drawing layer are redrawn whenever the pages are.
-  function drawLive() { if (!doc) return; drawFields(); drawAnnots(); drawObjs(); drawLayers(); }
+  function drawLive() { if (!doc) return; drawBlocks(); drawFields(); drawAnnots(); drawObjs(); drawLayers(); }
   window.drawLive = drawLive;
   const pctBox = (el, r, p) => Object.assign(el.style, { left: `${r[0] / p.w * 100}%`, top: `${r[1] / p.h * 100}%`, width: `${(r[2] - r[0]) / p.w * 100}%`, height: `${(r[3] - r[1]) / p.h * 100}%` });
   const isOn = (f) => !!f.value && f.value !== 'Off';
@@ -2168,7 +2277,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
 
   // Add text: click an empty spot; the nearest line on that page lends its font, size and colour.
   $('#pages').addEventListener('click', (e) => {
-    if (S.mode !== 'add' || !doc || e.target.closest('.span, .fld-box')) return;
+    if (S.mode !== 'add' || !doc || e.target.closest('.span, .fld-box, .blk, .blk-edit')) return;
     const pageEl = e.target.closest('.page'); if (!pageEl) return;
     const n = +pageEl.dataset.page, p = doc.pages[n], r = pageEl.getBoundingClientRect(), k = p.w / r.width;
     const x = (e.clientX - r.left) * k, ym = (e.clientY - r.top) * k;
@@ -2233,7 +2342,10 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (!b || b.classList.contains('locked') || b.classList.contains('pending')) return;
     const key = b.dataset.id;
     dragMove(e, b, (dx, dy) => {
-      if (edits[key] && edits[key].add) {
+      if (edits[key] && edits[key].para != null) {
+        const prev = edits[key];
+        edits[key] = { ...prev, dx: Math.round(((prev.dx || 0) + dx) * 100) / 100, dy: Math.round(((prev.dy || 0) + dy) * 100) / 100 };
+      } else if (edits[key] && edits[key].add) {
         edits[key] = { ...edits[key], x: edits[key].x + dx, y: edits[key].y + dy };
       } else {
         const sp = doc.spans[key]; if (!sp) return;
@@ -2332,6 +2444,256 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
   $('#findToggle').onclick = () => openFind($('#findPanel').hidden);
   $('#findClose').onclick = () => openFind(false);
   $('#findPanel').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); openFind(false); $('#findToggle').focus(); } });
+
+  // ------------------------------------------------------------ text blocks: click a block, type in place
+  // Like Acrobat's and BentoPDF's text editing: every block of text has a dashed outline;
+  // clicking one turns it into an editable box at its real position and size, where the
+  // words wrap live. Mixed bold / italic / colour inside the block are kept: each piece
+  // remembers the line it came from, and the server sets it in that line's own font.
+  function cssFamily(name) {
+    const n = String(name || '').replace(/^[A-Z]{6}\+/, '')
+      .replace(/[-,]?(Bold|Italic|Oblique|Regular|Roman|Medium|Light|Semibold|SemiBold|Black|Heavy|Book)+(MT|PS)?$/i, '')
+      .replace(/(PS|MT)$/, '');
+    const low = n.toLowerCase().replace(/[^a-z]/g, '');
+    const map = { helvetica: 'Helvetica, Arial', arial: 'Arial', timesnewroman: '"Times New Roman"', times: '"Times New Roman", Times',
+                  couriernew: '"Courier New"', courier: '"Courier New", Courier', carlito: 'Calibri, Carlito', calibri: 'Calibri',
+                  caladea: 'Cambria, Caladea', cambria: 'Cambria', liberationsans: 'Arial', liberationserif: '"Times New Roman"',
+                  georgia: 'Georgia', verdana: 'Verdana', tahoma: 'Tahoma', segoeui: '"Segoe UI"', garamond: 'Garamond' };
+    const hit = map[low] || map[Object.keys(map).find((k) => low.startsWith(k))];
+    const generic = /times|serif|georgia|cambria|garamond|roman|caladea|minion/i.test(name || '') ? 'serif'
+      : /courier|mono|consol/i.test(name || '') ? 'monospace' : 'sans-serif';
+    return `${hit || `"${n.replace(/([a-z])([A-Z])/g, '$1 $2')}"`}, ${generic}`;
+  }
+  const hexOf = (c) => '#' + ((c >>> 0) & 0xFFFFFF).toString(16).padStart(6, '0');
+  const rgbHex = (s) => { const m = String(s).match(/\d+/g) || [0, 0, 0]; return '#' + m.slice(0, 3).map((v) => (+v).toString(16).padStart(2, '0')).join(''); };
+
+  // The block's text as it is in the file: one run per span, spaces where lines meet.
+  function origRuns(pa) {
+    const runs = [];
+    pa.line_spans.forEach((ids, li) => {
+      ids.forEach((id, j) => {
+        const sp = doc.spans[id];
+        let t = sp.text.replace(/ /g, ' ');
+        const last = runs[runs.length - 1];
+        if (last && t && !/\s$/.test(last.text) && !/^\s/.test(t)) {
+          const prev = doc.spans[last.src];
+          const joinWord = j === 0 ? !/-$/.test(last.text) : sp.bbox[0] - prev.bbox[2] > 0.2 * sp.size;
+          if (joinWord) last.text += ' ';
+        }
+        runs.push({ text: t, src: id });
+      });
+    });
+    if (runs.length) { runs[0].text = runs[0].text.replace(/^\s+/, ''); runs[runs.length - 1].text = runs[runs.length - 1].text.replace(/\s+$/, ''); }
+    return runs;
+  }
+
+  function drawBlocks() {
+    document.querySelectorAll('.blk').forEach((b) => b.remove());
+    if (!doc || !doc.paras) return;
+    const inblk = new Set(doc.paras.flatMap((pa) => pa.spans.map(String)));
+    document.querySelectorAll('#pages .span[data-id]').forEach((b) => b.classList.toggle('inblk', inblk.has(b.dataset.id)));
+    for (const pa of doc.paras) {
+      const el = document.querySelector(`.page[data-page="${pa.page}"]`); if (!el) continue;
+      const key = 'p' + pa.id, e = edits[key], p = doc.pages[pa.page];
+      let r = pa.bbox;
+      if (e) r = (doc.boxes && doc.boxes[key]) || pa.bbox.map((v, i) => v + ((i % 2 ? e.dy : e.dx) || 0));
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'blk' + (e ? ' edited' : '') + (e && !e.text ? ' removed' : '');
+      b.dataset.pid = pa.id; b.dataset.id = key;
+      b.title = e && !e.text ? 'Deleted text: click to type it again' : 'Click to edit · drag to move';
+      b.setAttribute('aria-label', `Text: ${(e ? e.text : pa.text).slice(0, 80)}`);
+      pctBox(b, r, p);
+      if (BE && BE.pid === pa.id) b.style.visibility = 'hidden';
+      el.appendChild(b);
+    }
+  }
+  $('#pages').addEventListener('click', (e) => {
+    const b = e.target.closest('.blk');
+    if (!b || S.place || S.mode === 'markup' || S.mode === 'fields') return;
+    e.stopPropagation();
+    startEdit(+b.dataset.pid, e.clientX, e.clientY);
+  });
+  $('#pages').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('.blk');
+    if (!b || e.button !== 0 || S.place || S.mode === 'markup' || S.mode === 'fields') return;
+    const pid = +b.dataset.pid, pa = doc.paras[pid], key = 'p' + pid;
+    dragMove(e, b, (dx, dy) => {
+      const prev = edits[key] || { para: pid, text: pa.text, runs: origRuns(pa) };
+      edits[key] = { ...prev, dx: Math.round(((prev.dx || 0) + dx) * 100) / 100, dy: Math.round(((prev.dy || 0) + dy) * 100) / 100 };
+      pa.spans.forEach((id) => delete edits[id]);
+      window.picaLabel = 'move'; commit();
+    });
+  });
+
+  let BE = null;  // the block being edited
+  function startEdit(pid, cx, cy) {
+    if (BE) finishEdit(true);
+    closeEditor();
+    const pa = doc.paras[pid], key = 'p' + pid, e = edits[key];
+    const pageEl = document.querySelector(`.page[data-page="${pa.page}"]`); if (!pageEl) return;
+    const p = doc.pages[pa.page], scale = pageEl.getBoundingClientRect().width / p.w;
+    const main = doc.spans[pa.main];
+    const runs = e && (e.runs || e.text) ? (e.runs || [{ text: e.text, src: pa.main }]) : origRuns(pa);
+    const size = (e && e.size) || main.size;
+    const dx = (e && e.dx) || 0, dy = (e && e.dy) || 0;
+    const align = (e && e.align) || pa.align;
+    const multi = pa.lines > 1;
+    const left = Math.min(pa.first_x, pa.rest_x) + dx, width = pa.x1 + dx - left;
+    const lineH = multi ? pa.pitch * size / main.size : size * 1.2;
+    const top = pa.y0 + dy - lineH / 2 - size * 0.32;
+    const ed = document.createElement('div');
+    ed.className = 'blk-edit' + (multi ? '' : ' oneline');
+    ed.contentEditable = 'true'; ed.spellcheck = true;
+    ed.setAttribute('role', 'textbox'); ed.setAttribute('aria-multiline', String(multi)); ed.setAttribute('aria-label', 'Edit text');
+    Object.assign(ed.style, {
+      top: `${top / p.h * 100}%`, fontSize: `${size * scale}px`, lineHeight: `${lineH * scale}px`,
+      color: hexOf(main.color), fontFamily: cssFamily(main.font), textAlign: align,
+      paddingLeft: `${(pa.rest_x - left) * scale}px`, textIndent: `${(pa.first_x - pa.rest_x) * scale}px`,
+    });
+    if (multi) Object.assign(ed.style, { left: `${left / p.w * 100}%`, width: `${width / p.w * 100}%` });
+    else if (align === 'right') Object.assign(ed.style, { right: `${(p.w - pa.x1 - dx) / p.w * 100}%`, minWidth: `${width / p.w * 100}%` });
+    else Object.assign(ed.style, { left: `${left / p.w * 100}%`, minWidth: `${width / p.w * 100}%` });
+    for (const r of runs) {
+      const sp = doc.spans[r.src] || main, st = spanStyle(sp);
+      const el = document.createElement('span');
+      el.dataset.src = r.src;
+      el.style.fontFamily = cssFamily(sp.font);
+      el.style.fontWeight = (r.bold ?? st.bold) ? '700' : '400';
+      el.style.fontStyle = (r.italic ?? st.italic) ? 'italic' : 'normal';
+      el.style.color = r.color != null ? (typeof r.color === 'number' ? hexOf(r.color) : r.color) : hexOf(sp.color);
+      if (r.size && r.size !== sp.size) el.style.fontSize = `${r.size * scale}px`;
+      (r.text || '').split('\n').forEach((part, i) => { if (i) el.appendChild(document.createElement('br')); if (part) el.appendChild(document.createTextNode(part)); });
+      ed.appendChild(el);
+    }
+    pageEl.appendChild(ed);
+    BE = { pid, ed, pageEl, scale, size, size0: size, align, align0: align, main };
+    BE.orig = JSON.stringify(serialize(ed, pa));
+    document.querySelector(`.blk[data-pid="${pid}"]`)?.style.setProperty('visibility', 'hidden');
+    ed.focus();
+    // caret where the block was clicked, like a word processor
+    const range = cx != null && document.caretRangeFromPoint ? document.caretRangeFromPoint(cx, cy) : null;
+    const sel = getSelection(); sel.removeAllRanges();
+    if (range && ed.contains(range.startContainer)) sel.addRange(range);
+    else { const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); sel.addRange(r); }
+    $('#bbSize').value = Math.round(size * 10) / 10;
+    $('#bbColor').value = hexOf(main.color);
+    document.querySelectorAll('#bbAlign button').forEach((b) => b.classList.toggle('on', b.dataset.a === align));
+    placeBar();
+    ed.addEventListener('keydown', edKey);
+    ed.addEventListener('paste', (ev) => { ev.preventDefault(); document.execCommand('insertText', false, (ev.clipboardData.getData('text/plain') || '').replace(/\r/g, '')); });
+  }
+  function placeBar() {
+    if (!BE) return;
+    const bar = $('#blkBar'), r = BE.ed.getBoundingClientRect();
+    bar.classList.add('open');
+    const h = bar.offsetHeight, w = bar.offsetWidth;
+    let top = r.top - h - 10;
+    if (top < 8) top = r.bottom + 10;
+    bar.style.top = top + 'px';
+    bar.style.left = Math.min(Math.max(8, r.left), innerWidth - w - 8) + 'px';
+  }
+  $('#viewer').addEventListener('scroll', () => { if (BE) placeBar(); }, { passive: true });
+  function edKey(ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finishEdit(false); return; }
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); finishEdit(true); return; }
+    if (ev.key === 'Enter') { ev.preventDefault(); document.execCommand('insertLineBreak'); }
+  }
+  // The edited text as runs: text + the span it came from + changes to that span's look.
+  function serialize(root, pa) {
+    const out = [];
+    const push = (text, host) => {
+      const srcEl = host.closest('[data-src]');
+      const src = srcEl ? +srcEl.dataset.src : pa.main, base = spanStyle(doc.spans[src] || doc.spans[pa.main]);
+      const cs = getComputedStyle(host);
+      const r = { text, src };
+      const bold = +cs.fontWeight >= 600, italic = cs.fontStyle === 'italic', color = rgbHex(cs.color);
+      if (bold !== base.bold) r.bold = bold;
+      if (italic !== base.italic) r.italic = italic;
+      if (color.toLowerCase() !== base.color.toLowerCase()) r.color = color;
+      const last = out[out.length - 1];
+      if (last && last.src === r.src && last.bold === r.bold && last.italic === r.italic && last.color === r.color) last.text += text;
+      else out.push(r);
+    };
+    const walk = (n) => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) { if (c.nodeValue) push(c.nodeValue.replace(/ /g, ' '), c.parentElement); }
+        else if (c.nodeName === 'BR') push('\n', c.parentElement);
+        else if (c.nodeType === 1) { if ((c.nodeName === 'DIV' || c.nodeName === 'P') && out.length) push('\n', c); walk(c); }
+      }
+    };
+    walk(root);
+    while (out.length && /\n$/.test(out[out.length - 1].text) && out[out.length - 1].text.trim() === '') out.pop();
+    return out;
+  }
+  function finishEdit(save) {
+    if (!BE) return;
+    const { pid, ed } = BE, pa = doc.paras[pid], key = 'p' + pid;
+    const runs = serialize(ed, pa);
+    const changed = save && (JSON.stringify(runs) !== BE.orig || BE.align !== BE.align0 || BE.size !== BE.size0);
+    const align = BE.align, size = BE.size, sizeChanged = BE.size !== BE.main.size;
+    ed.remove(); $('#blkBar').classList.remove('open');
+    BE = null;
+    document.querySelector(`.blk[data-pid="${pid}"]`)?.style.removeProperty('visibility');
+    if (!changed) return;
+    const prev = edits[key] || {};
+    const text = runs.map((r) => r.text).join('');
+    edits[key] = { para: pid, text, runs, align: align !== pa.align ? align : null, font: 'auto',
+                   ...(sizeChanged ? { size } : {}), ...(prev.dx ? { dx: prev.dx } : {}), ...(prev.dy ? { dy: prev.dy } : {}) };
+    pa.spans.forEach((id) => delete edits[id]);
+    window.picaLabel = text.trim() ? 'text edit' : 'text deletion';
+    commit();
+  }
+  // click anywhere else: keep the edit (as Acrobat does)
+  document.addEventListener('mousedown', (e) => {
+    if (BE && !e.target.closest('.blk-edit') && !e.target.closest('#blkBar')) finishEdit(true);
+  }, true);
+  // format bar: keep the text selection while its buttons are pressed
+  $('#blkBar').addEventListener('mousedown', (e) => { if (!e.target.closest('input')) e.preventDefault(); });
+  let savedRange = null;
+  document.addEventListener('selectionchange', () => {
+    const s = getSelection();
+    if (BE && s.rangeCount && BE.ed.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange();
+  });
+  function withSelection(fn) {
+    if (!BE) return;
+    BE.ed.focus();
+    const s = getSelection();
+    if (savedRange && BE.ed.contains(savedRange.startContainer)) { s.removeAllRanges(); s.addRange(savedRange); }
+    if (s.isCollapsed || !BE.ed.contains(s.anchorNode)) { const r = document.createRange(); r.selectNodeContents(BE.ed); s.removeAllRanges(); s.addRange(r); }
+    document.execCommand('styleWithCSS', false, true);
+    fn();
+  }
+  document.querySelectorAll('#bbStyle button').forEach((b) => (b.onclick = () => withSelection(() => document.execCommand(b.dataset.c))));
+  $('#bbColor').addEventListener('input', (e) => withSelection(() => document.execCommand('foreColor', false, e.target.value)));
+  $('#bbSize').addEventListener('change', (e) => {
+    if (!BE) return;
+    const v = Math.min(200, Math.max(4, parseFloat(e.target.value) || BE.size));
+    const pa = doc.paras[BE.pid];
+    BE.size = v;
+    BE.ed.style.fontSize = `${v * BE.scale}px`;
+    BE.ed.style.lineHeight = `${(pa.lines > 1 ? pa.pitch * v / BE.main.size : v * 1.2) * BE.scale}px`;
+    BE.ed.querySelectorAll('[data-src]').forEach((el) => el.style.removeProperty('font-size'));
+    placeBar();
+  });
+  document.querySelectorAll('#bbAlign button').forEach((b) => (b.onclick = () => {
+    if (!BE) return;
+    BE.align = b.dataset.a; BE.ed.style.textAlign = BE.align === 'justify' ? 'justify' : BE.align;
+    document.querySelectorAll('#bbAlign button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  $('#bbDone').onclick = () => finishEdit(true);
+  $('#bbRevert').onclick = () => {
+    if (!BE) return;
+    const key = 'p' + BE.pid; finishEdit(false);
+    if (edits[key]) { delete edits[key]; window.picaLabel = 'undo text edit'; commit(); }
+  };
+  $('#bbDelete').onclick = () => {
+    if (!BE) return;
+    const pid = BE.pid; finishEdit(false);
+    const prev = edits['p' + pid] || {};
+    edits['p' + pid] = { para: pid, text: '', runs: [], font: 'auto', ...(prev.dx ? { dx: prev.dx } : {}), ...(prev.dy ? { dy: prev.dy } : {}) };
+    doc.paras[pid].spans.forEach((id) => delete edits[id]);
+    window.picaLabel = 'text deletion'; commit();
+  };
 
   // ------------------------------------------------------------ files: switch, save, delete
   // Every file opened this session stays open on the server; DS keeps each one's
