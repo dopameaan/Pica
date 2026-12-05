@@ -130,12 +130,24 @@
   .span.dragging, .obj-box.dragging, .fld-box.dragging, .annot-box.dragging { opacity: .7; outline: 1.5px solid #e3000f !important; z-index: 9; }
   .obj-box { position: absolute; z-index: 5; outline: 1px dashed rgba(10, 10, 10, .45); cursor: move; touch-action: none; }
   .obj-box:hover, .obj-box:focus-within { outline: 1.5px solid #e3000f; }
-  .obj-box .ox { position: absolute; top: -11px; right: -11px; display: none; place-items: center; width: 22px; height: 22px; padding: 0;
+  .obj-box .ox { position: absolute; top: -32px; right: -1px; display: none; place-items: center; width: 22px; height: 22px; padding: 0;
                  border: 1px solid #0a0a0a; background: #fff; color: #0a0a0a; border-radius: 0; }
   .obj-box .ox:hover { background: #e3000f; border-color: #e3000f; color: #fff; }
   .obj-box .ox .i { width: 12px; height: 12px; }
-  .obj-box .oh { position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; background: #e3000f; cursor: nwse-resize; display: none; }
-  .obj-box:hover .ox, .obj-box:hover .oh, .obj-box:focus-within .ox, .obj-box:focus-within .oh { display: grid; }
+  .obj-box:hover .ox, .obj-box:focus-within .ox { display: grid; }
+  /* resize handles (Acrobat-style): corners and edge midpoints of the selected thing */
+  .rh { position: absolute; z-index: 2; display: none; width: 9px; height: 9px; box-sizing: border-box; background: #fff;
+        border: 1.5px solid #e3000f; touch-action: none; pointer-events: auto; }
+  .rh::before { content: ""; position: absolute; inset: -6px; }  /* a bigger target than the square */
+  .rh-nw, .rh-n, .rh-ne { top: -5px; } .rh-sw, .rh-s, .rh-se { bottom: -5px; }
+  .rh-nw, .rh-w, .rh-sw { left: -5px; } .rh-ne, .rh-e, .rh-se { right: -5px; }
+  .rh-n, .rh-s { left: calc(50% - 4.5px); } .rh-e, .rh-w { top: calc(50% - 4.5px); }
+  .rh-nw, .rh-se { cursor: nwse-resize; } .rh-ne, .rh-sw { cursor: nesw-resize; }
+  .rh-n, .rh-s { cursor: ns-resize; } .rh-e, .rh-w { cursor: ew-resize; }
+  .obj-box:hover .rh, .obj-box:focus-within .rh, .annot-box.movable:hover .rh, .fld-box.making:hover .rh, .fld-box.making:focus .rh,
+  .blk:hover .rh, .span.added:hover .rh, .blk-frame .rh, .resizing .rh { display: block; }
+  .resizing { outline: 1.5px solid #e3000f !important; z-index: 9 !important; }
+  .blk-frame { position: absolute; z-index: 12; pointer-events: none; }
   .annot-box.movable { pointer-events: auto; cursor: move; touch-action: none; }
   body[data-mode=markup] .obj-box, body[data-mode=fields] .obj-box, body.placing .obj-box { pointer-events: none; }
   .actions .lefts { margin-right: auto; display: flex; gap: 8px; }
@@ -170,7 +182,7 @@
   #viewer { overflow: auto; padding: 76px 32px 40px; position: relative; background: var(--field); }
   #warning { max-width: 760px; margin: 0 auto 24px; padding: 12px 16px; background: var(--paper); border: 1px solid var(--line); color: var(--ink-2); }
   .page { position: relative; margin: 0 auto 48px; background: #fff; outline: 1px solid rgba(0, 0, 0, .14); }
-  .page img { display: block; width: 100%; height: auto; user-select: none; }
+  .page img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
   .page .label { position: absolute; top: -24px; left: 0; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-2); font-variant-numeric: tabular-nums; }
   .span { position: absolute; border: 0; padding: 0; margin: 0; background: transparent; cursor: text; border-radius: 0; }
   .span:hover, .span.active { background: var(--red-wash); outline: 1.5px solid var(--red); }
@@ -470,7 +482,7 @@
   .fld-box .ftag { position: absolute; left: -1px; bottom: 100%; padding: 0 4px; background: #0a0a0a; color: #fff; font-size: 11px;
                    line-height: 16px; white-space: nowrap; pointer-events: none; }
   .annot-box { position: absolute; z-index: 7; outline: 1px dashed rgba(10, 10, 10, .4); pointer-events: none; }
-  .annot-box button { position: absolute; top: -11px; right: -11px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
+  .annot-box button { position: absolute; top: -32px; right: -1px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
                       border: 1px solid #0a0a0a; background: #fff; color: #0a0a0a; border-radius: 0; pointer-events: auto; }
   .annot-box button:hover { background: #e3000f; border-color: #e3000f; color: #fff; }
   .annot-box .i { width: 12px; height: 12px; }
@@ -864,7 +876,7 @@ function renderPages() {
     el.className = 'page'; el.dataset.page = i;
     el.style.width = `min(100%, ${Math.round(p.w * 1.5)}px)`;
     el.style.aspectRatio = `${p.w} / ${p.h}`;
-    el.innerHTML = `<span class="label">Page ${i + 1}</span><img alt="Page ${i + 1}" loading="lazy" decoding="async" src="/api/render?id=${doc.id}&page=${i}&v=${version}" />`;
+    el.innerHTML = `<span class="label">Page ${i + 1}</span><img alt="Page ${i + 1}" draggable="false" loading="lazy" decoding="async" src="/api/render?id=${doc.id}&page=${i}&v=${version}" />`;
     for (const s of doc.spans.filter((s) => s.page === i)) {
       const b = document.createElement('button');
       b.className = 'span' + (s.date ? ' date' : '') + (s.editable ? '' : ' locked') + (s.ocr ? ' ocr' : '');
@@ -1890,7 +1902,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
           edits['o' + oid] = rec;
           window.picaLabel = label;
           await commit();
-          toast(`${label.charAt(0).toUpperCase() + label.slice(1)} placed. Drag it to move, or drag its corner to resize.`);
+          toast(`${label.charAt(0).toUpperCase() + label.slice(1)} placed. Drag it to move, or drag a handle to resize.`);
         } catch (err) { toast(err.message); }
         busy(false);
         return;
@@ -2117,6 +2129,8 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
           ev.preventDefault();
           dragMove(ev, b, (dx, dy) => docOp('field_edit', { page: f.page, xref: f.xref, rect: [f.rect[0] + dx, f.rect[1] + dy, f.rect[2] + dx, f.rect[3] + dy] }, 'field move', true));
         });
+        addHandles(b, EDGES8, (ev, dir) => dragResize(ev, b, f.rect, dir, { min: 6 },
+          (r) => docOp('field_edit', { page: f.page, xref: f.xref, rect: r }, 'field resize', true)));
       }
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -2146,6 +2160,10 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       pctBox(d, a.rect, doc.pages[a.page]);
       d.innerHTML = `<button type="button" title="Remove this ${esc(a.type.toLowerCase())}" aria-label="Remove this ${esc(a.type.toLowerCase())}"><svg class="i"><use href="#i-x"/></svg></button>`;
       d.querySelector('button').addEventListener('click', (ev) => { ev.stopPropagation(); docOp('annot_delete', { page: a.page, xref: a.xref }, 'markup removal'); });
+      if (!textMark && a.type !== 'Text') {  // notes are icons of a fixed size
+        addHandles(d, EDGES8, (ev, dir) => dragResize(ev, d, a.rect, dir, { min: 4 },
+          (r) => docOp('annot_move', { page: a.page, xref: a.xref, rect: r }, 'markup resize', true)));
+      }
       el.appendChild(d);
     }
   }
@@ -2335,6 +2353,92 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     };
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   }
+  // Resize handles, as in Acrobat and Foxit: square handles on the corners and edges of
+  // the selected thing. Corners scale (images and signatures always keep their shape;
+  // Shift keeps the shape of anything else), edges stretch one way.
+  const CORNERS = ['nw', 'ne', 'se', 'sw'], EDGES8 = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'], SIDES = ['w', 'e'];
+  function addHandles(box, dirs, onStart) {
+    for (const d of dirs) {
+      const h = document.createElement('span');
+      h.className = `rh rh-${d}`; h.dataset.h = d; h.title = 'Drag to resize'; h.setAttribute('aria-hidden', 'true');
+      h.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault(); ev.stopPropagation();
+        onStart(ev, d);
+      });
+      h.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+      box.appendChild(h);
+    }
+  }
+  // rect is in PDF units; onDone gets the new rect and the scale of a corner drag.
+  function dragResize(ev, box, rect, dir, opt, onDone) {
+    const pageEl = box.closest('.page'); if (!pageEl) return;
+    const p = doc.pages[pageEl.dataset.page], k = p.w / pageEl.getBoundingClientRect().width;
+    const [x0, y0, x1, y1] = rect, w0 = Math.max(1, x1 - x0), h0 = Math.max(1, y1 - y0), min = opt.min || 8;
+    const sx = ev.clientX, sy = ev.clientY;
+    let moved = false, out = rect, scale = 1;
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const calc = (e2) => {
+      const dx = (e2.clientX - sx) * k, dy = (e2.clientY - sy) * k;
+      let a = x0, b = y0, c = x1, d = y1;
+      if (dir.includes('w')) a = Math.min(x0 + dx, x1 - min);
+      if (dir.includes('e')) c = Math.max(x1 + dx, x0 + min);
+      if (dir.includes('n')) b = Math.min(y0 + dy, y1 - min);
+      if (dir.includes('s')) d = Math.max(y1 + dy, y0 + min);
+      scale = 1;
+      if (dir.length === 2 && (opt.ratio || e2.shiftKey)) {
+        scale = Math.max((c - a) / w0, (d - b) / h0, min / Math.min(w0, h0));
+        if (dir.includes('w')) a = x1 - w0 * scale; else c = x0 + w0 * scale;
+        if (dir.includes('n')) b = y1 - h0 * scale; else d = y0 + h0 * scale;
+      }
+      return [a, b, c, d].map(r2);
+    };
+    const move = (e2) => {
+      if (!moved && Math.hypot(e2.clientX - sx, e2.clientY - sy) < 3) return;
+      if (!moved) { moved = true; box.classList.add('resizing'); if (!opt.keepEditor) closeEditor(); }
+      out = calc(e2);
+      if (opt.live) opt.live(out); else pctBox(box, out, p);
+    };
+    const up = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+      box.classList.remove('resizing');
+      if (!moved) return;
+      swallowClick();
+      onDone(out, scale);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  }
+  // A text block resized from its sides: the words wrap to the new width, the size stays.
+  function blockWidth(pa, e) {
+    const dx = (e && e.dx) || 0, left = Math.min(pa.first_x, pa.rest_x) + dx;
+    return { left, width: (e && e.w) || pa.x1 + dx - left };
+  }
+  function resizeBlock(pid, ev, dir, box, rect) {
+    const pa = doc.paras[pid], key = 'p' + pid;
+    dragResize(ev, box, rect, dir, { min: 12 }, (r) => {
+      const prev = edits[key] || { para: pid, text: pa.text, runs: origRuns(pa) };
+      const { width } = blockWidth(pa, prev);
+      const dl = r[0] - rect[0], w = Math.round((width - dl + (r[2] - rect[2])) * 100) / 100;
+      edits[key] = { ...prev, dx: Math.round(((prev.dx || 0) + dl) * 100) / 100, w: Math.max(12, w) };
+      if (!edits[key].dx) delete edits[key].dx;
+      pa.spans.forEach((id) => delete edits[id]);
+      window.picaLabel = 'resize'; commit();
+    });
+  }
+  // Added text: corner handles scale the text (size and box together).
+  const _drawAdds = drawAdds;
+  drawAdds = function () {
+    _drawAdds();
+    document.querySelectorAll('#pages .span.added').forEach((b) => {
+      const key = b.dataset.id, e = edits[key], r = doc.boxes && doc.boxes[key];
+      if (!e || !r || e.para != null) return;
+      addHandles(b, CORNERS, (ev, d) => dragResize(ev, b, r, d, { ratio: true, min: 4 }, (nr, s) => {
+        const size = Math.min(200, Math.max(4, Math.round((e.size || addSpan(key).size) * s * 10) / 10));
+        edits[key] = { ...e, size, x: Math.round((nr[0] + (e.x - r[0]) * s) * 100) / 100, y: Math.round((nr[1] + (e.y - r[1]) * s) * 100) / 100 };
+        window.picaLabel = 'resize'; commit();
+      }));
+    });
+  };
   // Text lines (existing and added): drag to move.
   $('#pages').addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || S.place || S.mode === 'markup' || S.mode === 'fields') return;
@@ -2376,27 +2480,23 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       const p = doc.pages[e.page], d = document.createElement('div');
       d.className = 'obj-box'; d.tabIndex = 0; d.title = `${e.label || 'Placed item'}: drag to move`;
       pctBox(d, e.rect, p);
-      d.innerHTML = `<button type="button" class="ox" title="Remove" aria-label="Remove ${esc(e.label || 'item')}"><svg class="i"><use href="#i-x"/></svg></button><span class="oh" title="Drag to resize"></span>`;
+      d.innerHTML = `<button type="button" class="ox" title="Remove" aria-label="Remove ${esc(e.label || 'item')}"><svg class="i"><use href="#i-x"/></svg></button>`;
       d.querySelector('.ox').addEventListener('click', (ev) => { ev.stopPropagation(); delete edits[key]; window.picaLabel = 'removal'; commit(); });
+      // images and signatures scale from the corners and keep their shape; text blocks
+      // also stretch from the edges, and a corner drag scales their text with the box
+      addHandles(d, e.obj === 'image' ? CORNERS : EDGES8, (ev, dir) => dragResize(ev, d, e.rect, dir, { ratio: true, min: 8 }, (r, s) => {
+        const next = { ...e, rect: r };
+        if (e.obj === 'text' && dir.length === 2) next.size = Math.min(72, Math.max(4, Math.round((e.size || 11) * s * 10) / 10));
+        edits[key] = next; window.picaLabel = 'resize'; commit();
+      }));
       d.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.closest('.ox')) return;
         ev.preventDefault(); ev.stopPropagation();
-        const [x0, y0, x1, y1] = e.rect, ratio = (x1 - x0) / Math.max(1, y1 - y0);
-        const resizing = !!ev.target.closest('.oh');
-        const kpx = el.getBoundingClientRect().width / p.w;  // CSS px per PDF unit
+        const [x0, y0, x1, y1] = e.rect;
         dragMove(ev, d, (dx, dy) => {
-          let r;
-          if (resizing) {
-            const w = Math.max(12, x1 - x0 + dx);
-            r = [x0, y0, x0 + w, e.obj === 'image' ? y0 + w / ratio : Math.max(y0 + 10, y1 + dy)];
-          } else r = [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
-          edits[key] = { ...e, rect: r.map((v) => Math.round(v * 100) / 100) };
-          window.picaLabel = resizing ? 'resize' : 'move'; commit();
-        }, resizing ? (dx, dy) => {
-          const w = Math.max(12, (x1 - x0) * kpx + dx);
-          d.style.width = w + 'px';
-          d.style.height = (e.obj === 'image' ? w / ratio : Math.max(10 * kpx, (y1 - y0) * kpx + dy)) + 'px';
-        } : null);
+          edits[key] = { ...e, rect: [x0 + dx, y0 + dy, x1 + dx, y1 + dy].map((v) => Math.round(v * 100) / 100) };
+          window.picaLabel = 'move'; commit();
+        });
       });
       el.appendChild(d);
     }
@@ -2503,6 +2603,7 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       b.title = e && !e.text ? 'Deleted text: click to type it again' : 'Click to edit · drag to move';
       b.setAttribute('aria-label', `Text: ${(e ? e.text : pa.text).slice(0, 80)}`);
       pctBox(b, r, p);
+      addHandles(b, SIDES, (ev, d) => resizeBlock(pa.id, ev, d, b, r));
       if (BE && BE.pid === pa.id) b.style.visibility = 'hidden';
       el.appendChild(b);
     }
@@ -2537,9 +2638,9 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     const size = (e && e.size) || main.size;
     const dx = (e && e.dx) || 0, dy = (e && e.dy) || 0;
     const align = (e && e.align) || pa.align;
-    const multi = pa.lines > 1;
-    const left = Math.min(pa.first_x, pa.rest_x) + dx, width = pa.x1 + dx - left;
-    const lineH = multi ? pa.pitch * size / main.size : size * 1.2;
+    const multi = pa.lines > 1 || !!(e && e.w);  // a resized box wraps to its width
+    const { left, width } = blockWidth(pa, e);
+    const lineH = pa.lines > 1 ? pa.pitch * size / main.size : size * 1.2;
     const top = pa.y0 + dy - lineH / 2 - size * 0.32;
     const ed = document.createElement('div');
     ed.className = 'blk-edit' + (multi ? '' : ' oneline');
@@ -2566,7 +2667,28 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
       ed.appendChild(el);
     }
     pageEl.appendChild(ed);
-    BE = { pid, ed, pageEl, scale, size, size0: size, align, align0: align, main };
+    // handles on the box while typing: drag a side and the words wrap live
+    const frame = document.createElement('div');
+    frame.className = 'blk-frame';
+    pageEl.appendChild(frame);
+    BE = { pid, ed, frame, pageEl, scale, size, size0: size, align, align0: align, main,
+           dx, dx0: dx, w: (e && e.w) || null, w0: (e && e.w) || null, left, width };
+    addHandles(frame, SIDES, (ev, d) => {
+      if (!BE) return;
+      const top = ed.offsetTop / BE.scale, h = ed.offsetHeight / BE.scale;
+      const rect = [BE.left, top, BE.left + BE.width, top + h];
+      dragResize(ev, frame, rect, d, { min: 12, keepEditor: true, live: (r) => {
+        ed.classList.remove('oneline');
+        Object.assign(ed.style, { left: `${r[0] / p.w * 100}%`, width: `${(r[2] - r[0]) / p.w * 100}%`, right: '', minWidth: '' });
+        syncFrame();
+      } }, (r) => {
+        BE.dx = Math.round((BE.dx + r[0] - BE.left) * 100) / 100;
+        BE.left = r[0]; BE.width = r[2] - r[0]; BE.w = Math.round(BE.width * 100) / 100;
+        syncFrame(); placeBar(); ed.focus();
+      });
+    });
+    ed.addEventListener('input', syncFrame);
+    syncFrame();
     BE.orig = JSON.stringify(serialize(ed, pa));
     document.querySelector(`.blk[data-pid="${pid}"]`)?.style.setProperty('visibility', 'hidden');
     ed.focus();
@@ -2582,8 +2704,15 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     ed.addEventListener('keydown', edKey);
     ed.addEventListener('paste', (ev) => { ev.preventDefault(); document.execCommand('insertText', false, (ev.clipboardData.getData('text/plain') || '').replace(/\r/g, '')); });
   }
+  function syncFrame() {
+    if (!BE) return;
+    const { ed, frame, pageEl } = BE, W = pageEl.clientWidth || 1, H = pageEl.clientHeight || 1;
+    Object.assign(frame.style, { left: `${ed.offsetLeft / W * 100}%`, top: `${ed.offsetTop / H * 100}%`,
+                                 width: `${ed.offsetWidth / W * 100}%`, height: `${ed.offsetHeight / H * 100}%` });
+  }
   function placeBar() {
     if (!BE) return;
+    syncFrame();
     const bar = $('#blkBar'), r = BE.ed.getBoundingClientRect();
     bar.classList.add('open');
     const h = bar.offsetHeight, w = bar.offsetWidth;
@@ -2629,23 +2758,23 @@ addEventListener('drop', (e) => openFile(e.dataTransfer.files[0]));
     if (!BE) return;
     const { pid, ed } = BE, pa = doc.paras[pid], key = 'p' + pid;
     const runs = serialize(ed, pa);
-    const changed = save && (JSON.stringify(runs) !== BE.orig || BE.align !== BE.align0 || BE.size !== BE.size0);
-    const align = BE.align, size = BE.size, sizeChanged = BE.size !== BE.main.size;
-    ed.remove(); $('#blkBar').classList.remove('open');
+    const changed = save && (JSON.stringify(runs) !== BE.orig || BE.align !== BE.align0 || BE.size !== BE.size0 || BE.w !== BE.w0 || BE.dx !== BE.dx0);
+    const align = BE.align, size = BE.size, sizeChanged = BE.size !== BE.main.size, w = BE.w, dx = BE.dx;
+    ed.remove(); BE.frame.remove(); $('#blkBar').classList.remove('open');
     BE = null;
     document.querySelector(`.blk[data-pid="${pid}"]`)?.style.removeProperty('visibility');
     if (!changed) return;
     const prev = edits[key] || {};
     const text = runs.map((r) => r.text).join('');
     edits[key] = { para: pid, text, runs, align: align !== pa.align ? align : null, font: 'auto',
-                   ...(sizeChanged ? { size } : {}), ...(prev.dx ? { dx: prev.dx } : {}), ...(prev.dy ? { dy: prev.dy } : {}) };
+                   ...(sizeChanged ? { size } : {}), ...(dx ? { dx } : {}), ...(prev.dy ? { dy: prev.dy } : {}), ...(w ? { w } : {}) };
     pa.spans.forEach((id) => delete edits[id]);
     window.picaLabel = text.trim() ? 'text edit' : 'text deletion';
     commit();
   }
   // click anywhere else: keep the edit (as Acrobat does)
   document.addEventListener('mousedown', (e) => {
-    if (BE && !e.target.closest('.blk-edit') && !e.target.closest('#blkBar')) finishEdit(true);
+    if (BE && !e.target.closest('.blk-edit') && !e.target.closest('#blkBar') && !e.target.closest('.blk-frame')) finishEdit(true);
   }, true);
   // format bar: keep the text selection while its buttons are pressed
   $('#blkBar').addEventListener('mousedown', (e) => { if (!e.target.closest('input')) e.preventDefault(); });

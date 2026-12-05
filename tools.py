@@ -1161,27 +1161,51 @@ def annot_list(doc):
 
 
 def t_annot_move(doc, p, files, ctx):
-    """Internal: drag a note, drawing, box, circle or arrow somewhere else."""
+    """Internal: drag a note, drawing, box, circle or arrow somewhere else, or give it a
+    new rectangle ("rect", from its resize handles): points are scaled into the new box."""
     page = doc[int(p["page"])]
     for a in page.annots() or []:
         if a.xref != int(p["xref"]):
             continue
-        dx, dy = float(p.get("dx", 0)), float(p.get("dy", 0))
+        old = a.rect
+        if p.get("rect"):
+            new = fitz.Rect(*[float(v) for v in p["rect"]]).normalize()
+            if new.width < 2 or new.height < 2:
+                raise ToolError("That is too small.")
+            if a.type[0] == fitz.PDF_ANNOT_TEXT:
+                raise ToolError("Notes keep their size. Drag to move them.")
+        else:
+            dx, dy = float(p.get("dx", 0)), float(p.get("dy", 0))
+            new = fitz.Rect(old.x0 + dx, old.y0 + dy, old.x1 + dx, old.y1 + dy)
+        sx = new.width / old.width if old.width else 1
+        sy = new.height / old.height if old.height else 1
+
+        def at(x, y):
+            return new.x0 + (x - old.x0) * sx, new.y0 + (y - old.y0) * sy
         kind = a.type[0]
         if kind in (fitz.PDF_ANNOT_LINE, fitz.PDF_ANNOT_INK, fitz.PDF_ANNOT_POLY_LINE, fitz.PDF_ANNOT_POLYGON):
             # These are drawn from their points: shift every point.
             info, rgb, width, opacity = a.info, a.colors.get("stroke"), a.border.get("width", 2), a.opacity
             ends = a.line_ends if kind == fitz.PDF_ANNOT_LINE else None
             verts = a.vertices
+            if p.get("rect"):
+                # scale the points' own box, so the stroke's padding stays the same
+                flat = [pt for st in verts for pt in st] if verts and isinstance(verts[0][0], (list, tuple)) else list(verts)
+                xs, ys = [x for x, _ in flat], [y for _, y in flat]
+                pb = fitz.Rect(min(xs), min(ys), max(xs), max(ys))
+                nb = fitz.Rect(new.x0 + pb.x0 - old.x0, new.y0 + pb.y0 - old.y0, new.x1 - (old.x1 - pb.x1), new.y1 - (old.y1 - pb.y1))
+                old, new = pb, nb
+                sx = new.width / old.width if old.width else 1
+                sy = new.height / old.height if old.height else 1
             page.delete_annot(a)
             if kind == fitz.PDF_ANNOT_LINE:
                 (x0, y0), (x1, y1) = verts[:2]
-                b = page.add_line_annot(fitz.Point(x0 + dx, y0 + dy), fitz.Point(x1 + dx, y1 + dy))
+                b = page.add_line_annot(fitz.Point(*at(x0, y0)), fitz.Point(*at(x1, y1)))
                 if ends:
                     b.set_line_ends(*ends)
             else:
                 strokes = verts if verts and isinstance(verts[0], (list, tuple)) and verts[0] and isinstance(verts[0][0], (list, tuple)) else [verts]
-                b = page.add_ink_annot([[(x + dx, y + dy) for x, y in st] for st in strokes])
+                b = page.add_ink_annot([[at(x, y) for x, y in st] for st in strokes])
             b.set_border(width=width or 2)
             if rgb:
                 b.set_colors(stroke=rgb)
@@ -1192,10 +1216,9 @@ def t_annot_move(doc, p, files, ctx):
         elif kind in (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_UNDERLINE, fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY):
             raise ToolError("Highlights stay on their text. Remove it and mark the new text instead.")
         else:
-            r = a.rect
-            a.set_rect(fitz.Rect(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
+            a.set_rect(new)
             a.update()
-        return Pdf(save(doc), "Markup moved.")
+        return Pdf(save(doc), "Markup resized." if p.get("rect") else "Markup moved.")
     raise ToolError("That markup is already gone.")
 
 

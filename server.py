@@ -1133,6 +1133,9 @@ def layout_paragraph(state, pa, e, font_for):
     first_x, rest_x, right = pa["first_x"] + dx, pa["rest_x"] + dx, pa["x1"] + dx
     align = e.get("align") or pa["align"]
     wrap_lines = pa["lines"] > 1
+    if e.get("w"):  # the box was resized: words wrap to its new width, the size stays (as in Acrobat)
+        right = min(first_x, rest_x) + float(e["w"])
+        wrap_lines = True
     base = max(state["spans"][sid]["size"] for sid in pa["spans"])
     runs = block_runs(state, pa, e)
 
@@ -1945,6 +1948,11 @@ class Handler(BaseHTTPRequestHandler):
                                 v = 0.0
                             if v:
                                 rec[k] = round(v, 2)
+                        try:
+                            if e.get("w"):
+                                rec["w"] = round(max(8.0, min(5000.0, float(e["w"]))), 2)
+                        except (TypeError, ValueError):
+                            pass
                         edits[rec["key"]] = rec
                         continue
                     font = e.get("font", "auto")
